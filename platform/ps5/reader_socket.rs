@@ -24,6 +24,7 @@ pub(crate) struct Peer{
     request:Vec<u8>,
     reply:Vec<u8>,
     sent:usize,
+    valid_reply:bool,
     since:Instant,
 }
 
@@ -76,14 +77,19 @@ impl ReaderSocket{
 impl Peer{
     pub(crate) fn new(stream:UnixStream,generation:u64)->io::Result<Self>{
         stream.set_nonblocking(true)?;
-        Ok(Self{stream,generation,request:Vec::new(),reply:Vec::new(),sent:0,since:Instant::now()})
+        Ok(Self{stream,generation,request:Vec::new(),reply:Vec::new(),sent:0,valid_reply:false,since:Instant::now()})
     }
     pub(crate) fn poll<P:ActivityProvider,S:HomeService>(slot:&mut Option<Self>,app:&mut NativeApplication<P,ArchiveSession,S>,
         controller:&mut Controller<'_>)->io::Result<bool>{
         let Some(peer)=slot.as_mut() else{return Ok(false);};
-        if peer.generation!=app.status().preview_generation||app.mounted_identity.is_none()||peer.since.elapsed()>=TIMEOUT{
+        // Preserve a working connection during a pause, never a partial frame.
+        let paused=peer.valid_reply&&peer.request.is_empty()&&peer.sent==peer.reply.len()&&
+            app.mounted_run.as_ref().is_some_and(|r|r.reader==peer.generation&&r.release==super::Release::InUse)&&
+            app.status().home.state==super::State::Suspended;
+        if peer.generation!=app.status().preview_generation||app.mounted_identity.is_none()||(!paused&&peer.since.elapsed()>=TIMEOUT){
             *slot=None;return Ok(false);
         }
+        if paused{peer.since=Instant::now();}
         match peer.step(app,controller){
             Ok(())=>Ok(true),
             Err(e) if e.kind()==io::ErrorKind::WouldBlock=>Ok(false),
@@ -137,6 +143,7 @@ impl Peer{
             let mut buf=[0;MAX_REQUEST];
             let n=self.stream.read(&mut buf)?;
             if n==0||self.request.len()+n>MAX_REQUEST{return Err(invalid());}
+            if self.request.is_empty(){self.since=Instant::now();}
             self.request.extend_from_slice(&buf[..n]);
             let Some(end)=self.request.iter().position(|b|*b==b'\n') else{return Ok(());};
             if end+1!=self.request.len(){return Err(invalid());}
@@ -144,6 +151,7 @@ impl Peer{
                 Ok((result,data))=>(json!({"ok":true,"result":result,"length":data.len()}),data),
                 Err(e)=>(json!({"ok":false,"error":format!("{:?}",e.kind()),"length":0}),Vec::new()),
             };
+            self.valid_reply=header["ok"]==true;
             self.request.clear();
             self.reply=serde_json::to_vec(&header)?;
             self.reply.push(b'\n');

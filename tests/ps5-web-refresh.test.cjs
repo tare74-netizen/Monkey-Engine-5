@@ -536,6 +536,11 @@ async function test(){
     assert(get('detach-title-home').disabled&&get('close-title-reader').disabled);
     reader.home_state='Registered';await evalPage('refreshEngine()');
     assert(!get('detach-title-home').disabled);
+    evalPage("updateMounted({...mountedTitle,home_ready:true,mounted_run:{release:'RetryRequired'}})");
+    assert.match(get('active-reader-status').textContent,/retry unmount/);
+    assert(get('launch-mounted-title').disabled&&get('mount-title-home').disabled);
+    assert(!get('close-title-reader').disabled);
+    await evalPage('refreshEngine()');
     const countBeforeDetach=closeCalls;
     await get('detach-title-home').onclick();
     assert.equal(closeCalls,countBeforeDetach);assert(reader.reader_open);

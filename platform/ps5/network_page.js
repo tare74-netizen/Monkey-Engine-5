@@ -208,7 +208,10 @@ function updateMounted(v){
     const provider=mountedTitle?.native_provider_available===true&&caps.native_mount===true;
     const attachment=mountedTitle?.attachment_state;
     const state=mountedTitle?.home_state;
-    const nativeText=mountedTitle?.native_mount===true?
+    const release=mountedTitle?.mounted_run?.release;
+    const nativeText=release==='RetryRequired'?'Release failed · retry unmount when idle':
+        release==='WaitingForIdle'?'Exit observed · waiting for idle':
+        mountedTitle?.native_mount===true?
         'Native attachment confirmed · Home '+state:
         attachment==='Uncertain'?'Native attachment uncertain; close/reconcile before retry':
         provider?'Native attachment not yet confirmed':'Native archive attachment unavailable';
@@ -227,10 +230,10 @@ function updateMounted(v){
     copy.disabled=copy.hidden||homeInUse(mountedTitle);
     copy.title='Checks the installed copy before closing this reader. The archive will not be launched.';
     $('mount-title-home').hidden=!provider;
-    $('mount-title-home').disabled=!provider||mountedTitle?.home_ready===true||
+    $('mount-title-home').disabled=!provider||!!mountedTitle?.mounted_run||mountedTitle?.home_ready===true||
         attachment==='Uncertain'||(state!=='Unregistered'&&state!=='Registered');
     $('launch-mounted-title').hidden=!provider;
-    $('launch-mounted-title').disabled=!provider||mountedTitle?.home_ready!==true;
+    $('launch-mounted-title').disabled=!provider||!!mountedTitle?.mounted_run||mountedTitle?.home_ready!==true;
     const detach=$('detach-title-home');
     detach.hidden=!provider||!attachment;
     detach.disabled=detach.hidden||homeInUse(mountedTitle);
@@ -601,6 +604,7 @@ if(typeof setTimeout==='function'){
                 const state=await req('engine-status').catch(()=>null);
                 if(state&&!busy&&mountedTitle===current&&Object.hasOwn(state,'mounted_title')){
                     updateMounted(state.mounted_title);render();
+                    if(current.mounted_run&&state.mounted_title===null)$('bn-result').textContent='Title reader closed.';
                 }
             }
         }

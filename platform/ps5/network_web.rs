@@ -11,6 +11,30 @@ use monkey_engine_core::{controller::Controller,home_lifecycle::HomeService,
     application_runtime::InstallationEvidence};
 use serde_json::{json,Value};
 use std::{io,path::{Path,PathBuf},time::Instant};
+// Same private, immutable scan root as component_inventory. No module loading.
+fn component_header(root:&Path,name:&str)->&'static str{
+    use std::{fs,io::Read};
+    let check=||->io::Result<&'static str>{
+        if !fs::symlink_metadata(root)?.is_dir(){return Ok("invalid component directory");}
+        let path=root.join(name);
+        let info=fs::symlink_metadata(&path)?;
+        if !info.is_file(){return Ok("not a regular file");}
+        if info.len()>monkey_engine_core::component_inventory::MAX_COMPONENT_BYTES{return Ok("oversized");}
+        if info.len()<64{return Ok("short header");}
+        let mut h=[0;64];
+        fs::File::open(path)?.read_exact(&mut h)?;
+        if &h[..7]!=b"\x7fELF\x02\x01\x01"||h[18..20]!=[62,0]||h[52..54]!=[64,0]{
+            return Ok("unrecognized header");
+        }
+        Ok("ELF64 x86-64 header found")
+    };
+    match check(){
+        Ok(status)=>status,
+        Err(e) if e.kind()==io::ErrorKind::NotFound=>"missing",
+        Err(_)=>"unreadable",
+    }
+}
+
 /// A single browser-driven transfer. Partial files have no installable extension.
 /// The operator explicitly enables a private destination and a separate quota.
 struct PackageCopy{
@@ -587,8 +611,15 @@ impl NetworkWeb{
                         json!({"name":"Sparse Mirror","status":if controller.sparse_mirror_usage().is_some(){"attached"}else{"not attached"}}),
                         json!({"name":"Server assistance","status":if controller.server_assistance_enabled(){"enabled"}else{"disabled"},"pending":controller.advised_pending()}),
                     ];
-                    for (name,status) in [("AMPR","native service unverified"),("PlayGo","desired preferences only"),
-                        ("FakeLib / Backport","native service unavailable"),("DLC / external runtime","native service unavailable")]{
+                    for (name,file) in [("AMPR","libSceAmpr.sprx"),("PlayGo","libScePlayGo.sprx")]{
+                        let header=component_header(&self.settings.join("components"),file);
+                        let preference=if name=="PlayGo"{match app.active_network_profile(){
+                            Some((_,true))=>" · requested on",Some((_,false))=>" · requested off",None=>"",
+                        }}else{""};
+                        components.push(json!({"name":name,"file":file,"header":header,
+                            "status":format!("{header}{preference} · runtime unverified")}));
+                    }
+                    for (name,status) in [("FakeLib / Backport","native service unavailable"),("DLC / external runtime","native service unavailable")]{
                         components.push(json!({"name":name,"status":status}));
                     }
                     Ok(json!({"components":components,"native_module_count":null,"native_ampr_status":null}))

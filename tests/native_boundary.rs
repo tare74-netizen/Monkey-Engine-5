@@ -521,6 +521,9 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
         fn register(&mut self,_:&ApplicationId)->io::Result<()>{panic!("already registered")}
         fn unregister(&mut self,_:&ApplicationId)->io::Result<()>{panic!("observed registration")}
         fn request_launch(&mut self,_:&ApplicationId)->io::Result<()>{panic!("unexpected launch")}
+        fn request_archive_launch(&mut self,b:&Attachment)->io::Result<()>{
+            assert_eq!(self.0.as_ref(),Some(b));Ok(())
+        }
         fn archive_attachment_available(&self)->bool{true}
         fn observe_archive_attachment(&mut self,b:&Attachment)->io::Result<Presence>{
             Ok(match &self.0{None=>Presence::Absent,Some(x) if x==b=>Presence::Exact,_=>Presence::Foreign})
@@ -532,8 +535,12 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
     }
     struct Idle;
     impl ActivityProvider for Idle{
-        fn complete_activity(&mut self)->io::Result<NativeActivity>{Ok(NativeActivity::Idle)}
+        fn complete_activity(&mut self)->io::Result<NativeActivity>{Ok(match FOREGROUND.load(Ordering::Relaxed){
+            9001|9002=>NativeActivity::Running,-2=>NativeActivity::Suspended,-1=>NativeActivity::Unknown,
+            _=>NativeActivity::Idle,
+        })}
     }
+    FOREGROUND.store(0,Ordering::Relaxed);
     let dir=Temp(std::env::temp_dir().join(format!("monkey-live-{}-{}",std::process::id(),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())));
     fs::create_dir(&dir.0).unwrap();
@@ -552,6 +559,18 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
         Idle,ObservedHome::default(),&mut c,dir.0.join("home-hint"),|_|Ok(None)).unwrap();
     app.bind_title_profiles(&dir.0).unwrap();
     let mut web=application_owner::network_web::NetworkWeb::new(&dir.0).unwrap();
+    let components=dir.0.join("components");
+    fs::create_dir(&components).unwrap();
+    let mut header=[0u8;64];
+    header[..7].copy_from_slice(&[127,69,76,70,2,1,1]);
+    header[18]=62;header[52]=64;
+    let ampr=components.join("libSceAmpr.sprx");
+    fs::write(&ampr,header).unwrap();
+    std::os::unix::fs::symlink(&ampr,components.join("libScePlayGo.sprx")).unwrap();
+    let (_,modules)=web.dispatch(&mut app,&mut c,&maps,"GET","/api/banana-network/modules",b"").unwrap();
+    let rows=modules["components"].as_array().unwrap();
+    assert!(rows.iter().any(|v|v["name"]=="AMPR"&&v["header"]=="ELF64 x86-64 header found"));
+    assert!(rows.iter().any(|v|v["name"]=="PlayGo"&&v["header"]=="not a regular file"));
     web.bind_local_roots(vec![source.clone()]).unwrap();
     let (_,catalogue)=web.dispatch(&mut app,&mut c,&maps,"GET","/api/banana-network/library",b"").unwrap();
     let mut prepare=json!({"source":"local","source_key":index,"generation":catalogue["generation"],"confirm":"prepare-title"});
@@ -711,7 +730,24 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
     assert_eq!(response["mounted_title"]["reader_generation"],generation);
     let start=fixture::BLOCK-2;
     assert_eq!(app.read_mounted_title_file(&mut c,generation,"a/b.bin",start as u64,4,false).unwrap(),original[start..start+4]);
-    app.close_mounted_title(&mut c,generation).unwrap();
+    INSTALL_EVIDENCE.store(1,Ordering::Relaxed);
+    app.request_mounted_home(&mut c,generation).unwrap();
+    app.launch_mounted_home(&mut c,generation).unwrap();
+    assert!(app.launch_mounted_home(&mut c,generation).is_err());
+    for (pid,state,seq) in [(0,"LaunchRequested",0),(9002,"LaunchRequested",0),
+        (9001,"Active",1),(-1,"Active",1),(-2,"Suspended",2),(9002,"Suspended",2),(9001,"Active",3)]{
+        FOREGROUND.store(pid,Ordering::Relaxed);
+        app.poll_lifecycle(&mut c);
+        app.poll_mounted_run(&mut c).unwrap();
+        let snapshot=app.mounted_title_status().unwrap();
+        assert_eq!(snapshot["home_state"],state,"{pid}");
+        assert_eq!(snapshot["mounted_run"]["sequence"],seq);
+    }
+    FOREGROUND.store(0,Ordering::Relaxed);
+    app.poll_lifecycle(&mut c);
+    app.poll_mounted_run(&mut c).unwrap();
+    INSTALL_EVIDENCE.store(-1,Ordering::Relaxed);
+    assert!(app.mounted_title_status().is_none());
     assert!(app.preview_icon(opened["mounted_title"]["home_preview"]["sequence"].as_u64().unwrap()).is_none());
     let mut damaged=icon;damaged[20]^=1;
     fs::write(icon_path,damaged).unwrap();

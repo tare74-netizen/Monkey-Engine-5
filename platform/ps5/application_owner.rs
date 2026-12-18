@@ -34,10 +34,21 @@ pub struct NativeApplication<P, T, S: HomeService = UnavailableService> {
     pub(crate) reader_socket_ready: bool,
     home_card: HomeCard,
     restart_observation: Option<(ApplicationId,u64)>,
+    mounted_run: Option<MountedRun>,
     follow_up: Option<FollowUp>,
     installed_monitor: crate::native_observe::InstalledLaunchMonitor,
 }
 
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Release { InUse, WaitingForIdle, RetryRequired }
+struct MountedRun {
+    reader:u64, launch:u64, sequence:u64, foreground:Option<u32>, release:Release,
+}
+impl MountedRun {
+    fn new(reader:u64,launch:u64)->Self{
+        Self{reader,launch,sequence:0,foreground:None,release:Release::InUse}
+    }
+}
 // Explicitly requested follow-up only. Never reconstructed from a journal.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Phase { Installing, Countdown, Cancelled, Expired, Blocked, Absent, Submitted, Unconfirmed }
@@ -173,6 +184,7 @@ impl<P: ActivityProvider, T> NativeApplication<P, T> {
             reader_socket_ready: false,
             home_card: HomeCard::default(),
             restart_observation: None,
+            mounted_run: None,
             follow_up: None,
             installed_monitor: Default::default(),
         })
@@ -209,6 +221,7 @@ impl<P: ActivityProvider, T, S: HomeService> NativeApplication<P, T, S> {
             mounted_identity: None,
             reader_socket_ready: false,
             home_card: HomeCard::default(),
+            mounted_run: None,
             follow_up: None,
             installed_monitor: Default::default(),
         })
@@ -478,7 +491,11 @@ impl<P: ActivityProvider, S: HomeService>
         // still call tick immediately before the existing runtime guards.
         let periodic=self.last_periodic_poll.is_none_or(|at|at.elapsed()>=std::time::Duration::from_millis(500));
         let lifecycle=if periodic{
-            let report=self.poll_lifecycle(controller);
+            let mut report=self.poll_lifecycle(controller);
+            if report.activity_error.is_none()&&report.installation_error.is_none(){
+                if let Err(e)=self.poll_mounted_run(controller){report.activity_error=Some(e);}
+                report.status=self.runtime.status();
+            }
             self.last_periodic_poll=Some(std::time::Instant::now());
             report
         }else{
@@ -849,7 +866,7 @@ impl<P: ActivityProvider, S: HomeService>
         let attached=self.runtime.archive_attachment_status().filter(|a|
             a.binding.reader_generation==runtime.preview_generation&&a.binding.application.as_str()==active.title_id.as_str());
         let native_mount=self.runtime.archive_home_available()&&attached.is_some_and(|a|a.state==AttachmentState::Confirmed);
-        let home_ready=native_mount&&runtime.home.state==State::Registered&&runtime.home.application.as_ref()
+        let home_ready=native_mount&&self.mounted_run.is_none()&&runtime.home.state==State::Registered&&runtime.home.application.as_ref()
             .is_some_and(|id|id.as_str()==active.title_id.as_str());
         Some(serde_json::json!({"source":active.source,"title_id":active.title_id,"home_preview":self.home_card.details,"path":active.source_key,"source_key":active.source_key,
             "learning_owner":self.learning_owner(),"direct_reader":active.direct,"ssd_learning":active.ssd_direct()&&self.active_network_profile.as_ref().is_some_and(|p|p.learn),"map_reused":reused,"ordinal":active.ordinal,"catalogue_generation":active.catalogue_generation,
@@ -857,6 +874,9 @@ impl<P: ActivityProvider, S: HomeService>
             "local_replica":active.local_replica,"copy_mode":self.archive_source_status().and_then(|s|s.mode).map(|m|format!("{m:?}")),
             "reader_generation":runtime.preview_generation,"files":files,
             "reader_open":true,"native_mount":native_mount,"home_ready":home_ready,
+            "mounted_run":self.mounted_run.as_ref().map(|run|serde_json::json!({
+                "reader_generation":run.reader,"launch_generation":run.launch,"sequence":run.sequence,
+                "release":format!("{:?}",run.release)})),
             "home_state":format!("{:?}",runtime.home.state),
             "attachment_state":attached.map(|a|format!("{:?}",a.state)),
             "local_reader_socket":self.reader_socket_ready,"native_provider_available":self.runtime.archive_home_available()}))
@@ -891,6 +911,7 @@ impl<P: ActivityProvider, S: HomeService>
         }
         // The provider independently confirms the attachment, then checks
         // Home ownership. Existing registrations remain observed only.
+        if self.mounted_run.is_some(){return Err(io::Error::other("previous mounted session still held"));}
         self.runtime.mount_archive_home(controller,generation,&title)?;
         Ok(serde_json::json!({"mounted_title":self.mounted_title_status()}))
     }
@@ -903,7 +924,9 @@ impl<P: ActivityProvider, S: HomeService>
         if crate::native_observe::installation_evidence(title.as_str())?!=InstallationEvidence::NotInstallingPresent{
             return Err(io::Error::new(io::ErrorKind::WouldBlock,"installed application not confirmed"));
         }
+        if self.mounted_run.is_some(){return Err(io::Error::other("previous mounted session still held"));}
         let launch_generation=self.runtime.launch_archive_home(controller,generation)?;
+        self.mounted_run=Some(MountedRun::new(generation,launch_generation));
         Ok(serde_json::json!({"accepted":true,"launch_generation":launch_generation,"state":"launch-requested",
             "mounted_title":self.mounted_title_status()}))
     }
@@ -911,13 +934,68 @@ impl<P: ActivityProvider, S: HomeService>
     /// Trusted provider events only, not web actions. The provider must
     /// correlate the exact native title and lifecycle generation.
     pub fn observe_mounted_home_start(&mut self,controller:&mut Controller<'_>,title:&ApplicationId)->io::Result<u64>{
-        if self.runtime.archive_attachment_status().is_none(){return Err(io::Error::other("no native title attachment"));}
-        self.runtime.observe_home_start(controller,title)
+        if self.mounted_run.is_some(){return Err(io::Error::other("mounted session already tracked"));}
+        let reader=self.runtime.status().preview_generation;
+        self.runtime.confirm_archive_attachment(controller,reader)?;
+        let launch=self.runtime.observe_home_start(controller,title)?;
+        self.mounted_run=Some(MountedRun::new(reader,launch));
+        Ok(launch)
     }
     pub fn observe_mounted_home_event(&mut self,controller:&mut Controller<'_>,title:&ApplicationId,
         generation:u64,sequence:u64,event:monkey_engine_core::home_lifecycle::Event)->io::Result<State>{
-        if self.runtime.archive_attachment_status().is_none(){return Err(io::Error::other("no native title attachment"));}
-        self.runtime.observe_ordered(controller,title,generation,sequence,event)
+        use monkey_engine_core::home_lifecycle::Event;
+        let run=self.mounted_run.as_ref().filter(|r|r.launch==generation&&r.release==Release::InUse&&
+            r.reader==self.runtime.status().preview_generation&&r.sequence.checked_add(1)==Some(sequence))
+            .ok_or_else(||io::Error::other("stale mounted lifecycle event"))?;
+        if self.runtime.archive_attachment_status().is_none_or(|a|a.binding.application!=*title||
+            a.binding.reader_generation!=run.reader){return Err(io::Error::other("mounted identity mismatch"));}
+        if matches!(event,Event::Started|Event::Resumed){
+            self.runtime.confirm_archive_attachment(controller,run.reader)?;
+        }
+        let state=self.runtime.observe_ordered(controller,title,generation,sequence,event)?;
+        if let Some(run)=self.mounted_run.as_mut(){
+            run.sequence=sequence;
+            if event==Event::Exited{run.release=Release::WaitingForIdle;}
+        }
+        if event==Event::LaunchFailed{self.mounted_run=None;}
+        Ok(state)
+    }
+    pub(crate) fn poll_mounted_run(&mut self,c:&mut Controller<'_>)->io::Result<()>{
+        use monkey_engine_core::{guard::NativeActivity as A,home_lifecycle::Event};
+        use crate::native_observe::{foreground_evidence,foreground_title,ForegroundEvidence};
+        let Some(run)=self.mounted_run.as_ref() else{return Ok(());};
+        let status=self.runtime.status();
+        let reader=run.reader;
+        if reader!=status.preview_generation||!status.preview_open||run.launch!=status.home.generation||
+            self.runtime.archive_attachment_status().is_none_or(|a|a.binding.reader_generation!=reader||
+                status.home.application.as_ref()!=Some(&a.binding.application)){
+            return Err(io::Error::other("mounted session changed"));
+        }
+        let activity=c.native_activity();
+        if run.release==Release::InUse{
+            let title=status.home.application.as_ref().ok_or_else(||io::Error::other("missing mounted title"))?;
+            let (event,pid)=match (status.home.state,activity){
+                (State::LaunchRequested|State::Suspended,A::Running)=>{
+                    let ForegroundEvidence::Running(pid)=foreground_evidence()? else{return Ok(());};
+                    if run.foreground.is_some_and(|last|last!=pid)||foreground_title(pid)?.as_deref()!=Some(title.as_str())||
+                        foreground_evidence()?!=ForegroundEvidence::Running(pid){return Ok(());}
+                    (if status.home.state==State::LaunchRequested{Event::Started}else{Event::Resumed},Some(pid))
+                }
+                (State::Active,A::Suspended)=>(Event::Suspended,None),
+                (State::Active|State::Suspended,A::Idle)=>(Event::Exited,None),
+                _=>return Ok(()),
+            };
+            let seq=run.sequence.checked_add(1).ok_or_else(||io::Error::other("event counter exhausted"))?;
+            self.observe_mounted_home_event(c,title,run.launch,seq,event)?;
+            if let (Some(pid),Some(run))=(pid,self.mounted_run.as_mut()){run.foreground=Some(pid);}
+        }
+        if activity==A::Idle&&self.mounted_run.as_ref().is_some_and(|r|r.release==Release::WaitingForIdle){
+            if let Err(e)=self.close_mounted_title(c,reader){
+                if let Some(run)=self.mounted_run.as_mut(){run.release=Release::RetryRequired;}
+                return Err(e);
+            }
+        }
+        Ok(())
     }
 
     /// Scoped in-process consumer interface for the actual read-only overlay
@@ -966,7 +1044,8 @@ impl<P: ActivityProvider, S: HomeService>
         }
         self.tick(controller)?;
         self.checkpoint_network_learning(controller)?;
-        self.runtime.detach_archive_home(controller,generation)
+        self.runtime.detach_archive_home(controller,generation)?;
+        self.mounted_run=None;Ok(())
     }
 
     /// Release native attachment before releasing the corresponding map and

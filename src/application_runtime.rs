@@ -606,6 +606,19 @@ impl<S:HomeService> ApplicationRuntime<S,crate::offline_archive::ArchiveSession>
         self.register_home_with_hint(c,app)?;
         Ok(self.home.status())
     }
+    /// Recheck the live provider before attributing foreground evidence.
+    pub fn confirm_archive_attachment(&mut self,c:&mut Controller<'_>,generation:u64)->io::Result<()>{
+        let active=self.archive_attachment.as_ref().filter(|a|
+            a.binding.reader_generation==generation&&generation==self.preview_generation)
+            .ok_or_else(||io::Error::other("confirmed archive attachment required"))?;
+        if !matches!(self.home.observe_archive_attachment(&active.binding),Ok(Presence::Exact)){
+            if let Some(a)=self.archive_attachment.as_mut(){a.state=AttachmentState::Uncertain;}
+            self.sync_guard(c);
+            return Err(io::Error::other("native archive attachment not confirmed"));
+        }
+        if let Some(a)=self.archive_attachment.as_mut(){a.state=AttachmentState::Confirmed;}
+        Ok(())
+    }
     /// Launch must use the exact still-attached reader, never fall back to
     /// unrelated installed-title launch or claim that a request is a start.
     pub fn launch_archive_home(&mut self,c:&mut Controller<'_>,generation:u64)->io::Result<u64>{
@@ -615,11 +628,10 @@ impl<S:HomeService> ApplicationRuntime<S,crate::offline_archive::ArchiveSession>
             .ok_or_else(||io::Error::other("confirmed archive attachment required"))?;
         let home=self.home.status();
         if home.state!=State::Registered||home.application.as_ref()!=Some(&active.binding.application){return Err(busy());}
-        if !matches!(self.home.observe_archive_attachment(&active.binding),Ok(Presence::Exact)){
-            if let Some(a)=self.archive_attachment.as_mut(){a.state=AttachmentState::Uncertain;}
-            self.sync_guard(c);
-            return Err(io::Error::other("native archive attachment not confirmed"));
+        if self.archive_binding(c,generation,&active.binding.application)?!=active.binding{
+            return Err(io::Error::other("prepared reader identity changed"));
         }
+        self.confirm_archive_attachment(c,generation)?;
         self.attached_idle()?;
         let result=self.home.request_archive_launch(&active.binding);
         self.sync_guard(c);
