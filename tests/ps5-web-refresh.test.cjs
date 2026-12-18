@@ -59,7 +59,7 @@ const fetch=async(url,options)=>{
         if(remoteUnavailable)throw Error('server offline');
     }
     switch(op){
-    case 'capabilities':data={follow_installation:true,runtime_log:true,directory_registration:true,home_diagnostics:true,management_stop:true,standard_install_request:true,standard_launch_request:true,stage_metadata:true,read_map_maintenance:true,rebuild_cache:true,reader_recovery:true,reader_installed_launch:true,title_preparation:true,title_reader:true,reader_directory:true,dual_reader:true,direct_reader:true};break;
+    case 'capabilities':data={follow_installation:true,runtime_log:true,directory_registration:true,home_diagnostics:true,management_stop:true,standard_install_request:true,standard_launch_request:true,stage_metadata:true,read_map_maintenance:true,rebuild_cache:true,reader_recovery:true,reader_installed_launch:true,title_preparation:true,title_reader:true,reader_directory:true,reader_sample:true,dual_reader:true,direct_reader:true};break;
     case 'settings':
         if(options.method==='POST')Object.assign(settings,JSON.parse(options.body));
         data={...settings};break;
@@ -128,6 +128,12 @@ const fetch=async(url,options)=>{
             if(!v.after){data.next='a';data.entries=[{name:'a',directory:false,bytes:'9007199254740993'}];}
             else{assert.equal(v.after,'a');data.entries=[{name:'b',directory:false,bytes:'17'}];}
         }
+        break;
+    }
+    case 'reader-sample':{
+        assert.deepEqual(JSON.parse(options.body),{reader_generation:reader.reader_generation,path:'data/a'});
+        data={reader_generation:reader.reader_generation,path:'data/a',sample_bytes:196608,windows:3,elapsed_us:2125,
+            blocks:{local_reads:2,lan_reads:1,ssd_hits:3,decoded_ram_hits:1,packed_ram_hits:0}};
         break;
     }
     case 'check-home-reader':{
@@ -531,6 +537,8 @@ async function test(){
     const folder=findButton(listing,'data/');
     await folder.onclick();
     assert.match(listing.textContent,/9007199254740993 bytes/);
+    await findButton(listing,'Sample a').onclick();
+    assert.match(listing.textContent,/196608 bytes read in 3 ranges.*Local reads 2.*LAN reads 1.*SSD cache hits 3.*Decoded RAM hits 1/);
     await findButton(listing,'Next page').onclick();
     assert.match(listing.textContent,/b · 17 bytes/);
     await findButton(listing,'First page').onclick();

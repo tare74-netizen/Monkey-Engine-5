@@ -70,3 +70,24 @@ included in `bash tools/verify-management-wsl.sh`.
 This API requires consumer integration. It does not publish an operating
 system mount, intercept file calls or change PS5 Home registration. A host
 test cannot verify console compatibility.
+
+## Reader diagnostics
+
+Open **Browse reader files** on an idle, unattached reader and choose
+**Sample** beside a nonempty file. Files up to 192 KiB are read once.
+Larger files use disjoint 64 KiB windows at the start, middle and end.
+The browser receives timing and counts only. This check can warm RAM.
+It tests selected ranges, not whole-file integrity, sustained throughput,
+native attachment or launch. The management process performs the sample
+in-process, so it does not increment the external client counters.
+
+Both the sample report and the live VFS panel show observed local and LAN
+block reads, SSD cache hits, and packed and decoded RAM hits. These count
+different stages and should not be added to estimate request counts.
+Local means a local source, including direct SSD or USB. SSD cache hits
+are specific to the cache. Loose files can bypass block accounting.
+The live panel only includes operations for fully sent data frames.
+
+Sampling, explicit Home checks and full local exports temporarily suspend
+local gameplay learning and new assistance offers. A remote server can
+still observe its own network reads.

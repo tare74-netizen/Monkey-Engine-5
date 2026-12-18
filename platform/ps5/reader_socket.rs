@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Optional local adapter for cooperating title readers. No LAN listener.
 //! One client, one generation per connection, one bounded operation per poll.
-use super::NativeApplication;
+use super::{NativeApplication,read_activity::Activity};
 use monkey_engine_core::{application_data::MAX_READ,controller::Controller,
     home_lifecycle::HomeService,offline_archive::ArchiveSession,platform::ActivityProvider,
     monkey_vfs::{MonkeyVfs,Node}};
@@ -16,17 +16,18 @@ const TIMEOUT:Duration=Duration::from_secs(10);
 // Status, listing, heartbeat, error and zero-byte EOF replies do not count.
 #[derive(Default)]
 pub(super) struct Delivery{
-    generation:u64,connected:bool,reads:u64,bytes:u64,
+    generation:u64,connected:bool,reads:u64,bytes:u64,blocks:Activity,
 }
 impl Delivery{
     pub(super) fn status(&self,generation:u64)->Value{
         if self.generation!=generation{return Value::Null;}
-        json!({"connected":self.connected,"reads":self.reads,"bytes":self.bytes.to_string()})
+        json!({"connected":self.connected,"reads":self.reads,"bytes":self.bytes.to_string(),"blocks":self.blocks.json()})
     }
-    fn sent(&mut self,generation:u64,size:usize){
+    fn sent(&mut self,generation:u64,size:usize,activity:Activity){
         if generation!=self.generation{*self=Self{generation,..Default::default()};}
         self.connected=true;
         if size!=0{
+            self.blocks.add(activity);
             self.reads=self.reads.saturating_add(1);
             self.bytes=self.bytes.saturating_add(size as u64);
         }
@@ -47,6 +48,7 @@ pub(crate) struct Peer{
     sent:usize,
     valid_reply:bool,
     payload:usize,
+    activity:Activity,
     since:Instant,
 }
 
@@ -99,7 +101,7 @@ impl ReaderSocket{
 impl Peer{
     pub(crate) fn new(stream:UnixStream,generation:u64)->io::Result<Self>{
         stream.set_nonblocking(true)?;
-        Ok(Self{stream,generation,request:Vec::new(),reply:Vec::new(),sent:0,payload:0,valid_reply:false,since:Instant::now()})
+        Ok(Self{stream,generation,request:Vec::new(),reply:Vec::new(),sent:0,payload:0,activity:Activity::default(),valid_reply:false,since:Instant::now()})
     }
     pub(crate) fn poll<P:ActivityProvider,S:HomeService>(slot:&mut Option<Self>,app:&mut NativeApplication<P,ArchiveSession,S>,
         controller:&mut Controller<'_>)->io::Result<bool>{
@@ -169,10 +171,12 @@ impl Peer{
             self.request.extend_from_slice(&buf[..n]);
             let Some(end)=self.request.iter().position(|b|*b==b'\n') else{return Ok(());};
             if end+1!=self.request.len(){return Err(invalid());}
+            let before=controller.stats();
             let (header,bytes)=match dispatch(app,controller,self.generation,&self.request){
                 Ok((result,data))=>(json!({"ok":true,"result":result,"length":data.len()}),data),
                 Err(e)=>(json!({"ok":false,"error":format!("{:?}",e.kind()),"length":0}),Vec::new()),
             };
+            self.activity=Activity::between(before,controller.stats());
             self.payload=bytes.len();
             self.valid_reply=header["ok"]==true;
             self.request.clear();
@@ -187,7 +191,7 @@ impl Peer{
         self.sent+=n;
         if self.sent==self.reply.len(){
             self.since=Instant::now();
-            if self.valid_reply{app.delivery.sent(self.generation,self.payload);}
+            if self.valid_reply{app.delivery.sent(self.generation,self.payload,self.activity);}
         }
         Ok(())
     }

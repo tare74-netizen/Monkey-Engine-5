@@ -10,6 +10,8 @@ use monkey_engine_core::{
     platform::{ActivityBridge, ActivityProvider},
 };
 use std::{io, path::PathBuf};
+#[path = "read_activity.rs"]
+mod read_activity;
 #[path = "reader_socket.rs"]
 pub mod reader_socket;
 #[path = "network_web.rs"]

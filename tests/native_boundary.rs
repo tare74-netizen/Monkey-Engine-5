@@ -602,6 +602,7 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
     assert!(!app.reconnect_enabled());
     let generation=opened["reader_generation"].as_u64().unwrap();
     let out=dir.0.join("title-export");
+    let profile=c.learning_report().unwrap();
     let start_export=json!({"reader_generation":generation,"confirm":"export-full-title"}).to_string();
     let mut post=|op:&str,body:&str|web.dispatch(&mut app,&mut c,&maps,"POST",
         &format!("/api/banana-network/{op}"),body.as_bytes()).unwrap();
@@ -633,6 +634,7 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
     assert_eq!(fs::read(folder.join("loose49")).unwrap(),b"x");
     assert_eq!(fs::read(folder.join("sce_sys/icon0.png")).unwrap(),icon);
     assert_eq!(post("title-export",&start_export).0,409);
+    assert_eq!(c.learning_report(),Some(profile));
     let (_,scan)=web.dispatch(&mut app,&mut c,&maps,"GET","/api/banana-network/library",b"").unwrap();
     assert!(scan["items"].as_array().unwrap().iter().any(|r|r["directory_ready"]==true&&r["source_key"]==job["source_key"]));
     let page=|path:&str,after:serde_json::Value|json!({"reader_generation":generation,"path":path,"after":after}).to_string();
@@ -647,6 +649,30 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
     let body=page("a",json!(null));
     let (_,files)=web.dispatch(&mut app,&mut c,&maps,"POST",endpoint,body.as_bytes()).unwrap();
     assert_eq!(files["entries"][0],json!({"name":"b.bin","bytes":original.len().to_string(),"directory":false}));
+    {
+        let mut sample=|gen:u64,path:&str|web.dispatch(&mut app,&mut c,&maps,"POST",
+            "/api/banana-network/reader-sample",json!({"reader_generation":gen,"path":path}).to_string().as_bytes()).unwrap();
+        for bad in ["../other","/eboot.bin","a","a//b.bin"]{assert_eq!(sample(generation,bad).0,409);}
+        assert_eq!(sample(generation+1,"a/b.bin").0,409);
+        FOREGROUND.store(9001,Ordering::Relaxed);
+        assert_eq!(sample(generation,"a/b.bin").0,409);
+        FOREGROUND.store(0,Ordering::Relaxed);
+        let (code,packed)=sample(generation,"a/b.bin");
+        assert_eq!(code,200,"{packed}");
+        assert_eq!(packed["sample_bytes"],196608);
+        assert_eq!(packed["windows"],3);
+        assert!(packed.get("data").is_none());
+        let blocks=&packed["blocks"];
+        assert!(["local_reads","ssd_hits","packed_ram_hits","decoded_ram_hits"].iter()
+            .any(|k|blocks[*k].as_u64().unwrap()>0),"{packed}");
+        assert_eq!(blocks["lan_reads"],0);
+        let loose=sample(generation,"eboot.bin").1;
+        assert_eq!(loose["sample_bytes"],22);
+        assert_eq!(loose["windows"],1);
+        assert_eq!(loose["blocks"]["local_reads"],0);
+        assert_eq!(loose["blocks"]["lan_reads"],0);
+    }
+    assert_eq!(c.learning_report(),Some(profile));
     // An independent local consumer uses the same generation and read map.
     use application_owner::reader_socket::ReaderSocket;
     use std::{io::{BufRead,BufReader,Read,Write},os::unix::{fs::PermissionsExt,net::UnixStream}};

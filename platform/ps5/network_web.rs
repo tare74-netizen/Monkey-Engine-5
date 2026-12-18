@@ -666,7 +666,7 @@ impl NetworkWeb{
                         crate::native_observe::installation_evidence))
                 },
                 "capabilities"=>Ok(json!({"settings":true,"browse":true,"test":true,"profile":true,
-                    "cache_maintenance":true,"stage_metadata":true,"read_map_maintenance":true,"archive_catalogue_view":true,"rebuild_cache":true,"local_rebuild_cache":controller.title_cache_usage().is_some(),"reader_recovery":true,"reader_installed_launch":true,"title_export":title_copy::slot(&self.settings,&self.local_roots).is_some(),"package_copy":self.inbox().is_some(),"title_preparation":true,"title_reader":true,"reader_directory":true,"dual_reader":true,"adaptive_network":controller.current_settings().local_writes_allowed&&controller.title_cache_usage().is_some(),"direct_reader":true,"native_mount":app.archive_home_available(),
+                    "cache_maintenance":true,"stage_metadata":true,"read_map_maintenance":true,"archive_catalogue_view":true,"rebuild_cache":true,"local_rebuild_cache":controller.title_cache_usage().is_some(),"reader_recovery":true,"reader_installed_launch":true,"title_export":title_copy::slot(&self.settings,&self.local_roots).is_some(),"package_copy":self.inbox().is_some(),"title_preparation":true,"title_reader":true,"reader_directory":true,"reader_sample":true,"dual_reader":true,"adaptive_network":controller.current_settings().local_writes_allowed&&controller.title_cache_usage().is_some(),"direct_reader":true,"native_mount":app.archive_home_available(),
                     "home_diagnostics":true,"installed_candidate_observation":true,"management_log":true,"management_stop":true,"standard_install_request":true,"directory_registration":crate::native_actions::title_dir_available(),"standard_launch_request":true,"follow_installation":true,"native_install":false,"native_repair":false,
                     "native_home":app.status().home.state!=monkey_engine_core::home_lifecycle::State::Unavailable,"native_playgo":false,"native_notifications":false,"runtime_log":true})),
                 "logs"=>self.logs(app.network_catalogue().config().logging),
@@ -698,7 +698,7 @@ impl NetworkWeb{
                 let generation=data["reader_generation"].as_u64().ok_or_else(||invalid("reader generation"))?;
                 if obj.len()!=2||data["confirm"]!="export-full-title"{return Err(invalid("confirm full export"));}
                 let (out,limit)=title_copy::slot(&self.settings,&self.local_roots).ok_or_else(||invalid("empty private export slot required"))?;
-                let report=app.check_home_reader(controller,generation)?;
+                let report=controller.warm_verified_ram(|c|Ok(app.check_home_reader(c,generation))).map_err(io::Error::other)??;
                 let id=report["title_id"].as_str().ok_or_else(||invalid("missing title"))?;
                 let job=title_copy::Export::start(out,limit,id,generation)?;
                 let response=job.status();
@@ -713,7 +713,10 @@ impl NetworkWeb{
                 if controller.native_activity()!=monkey_engine_core::guard::NativeActivity::Idle||
                     app.runtime.installation_blocks()||app.runtime.launch_pending()||
                     app.runtime.archive_attachment_status().is_some(){return Err(invalid("export interrupted by activity"));}
-                job.advance(&mut app.title_port(controller,job.generation)?)?;
+                // Copy traffic is not gameplay evidence. Preserve the active
+                // profile and restore it even when a source read fails.
+                controller.warm_verified_ram(|c|Ok(app.title_port(c,job.generation)
+                    .and_then(|mut port|job.advance(&mut port)))).map_err(io::Error::other)??;
                 let response=job.status();
                 if response["complete"]==false{self.export=Some(job);}
                 else{self.local_catalogue=None;self.package_snapshot=None;}
@@ -878,6 +881,38 @@ impl NetworkWeb{
                 self.archive_view=None;
                 Ok(result)
             },
+            "reader-sample"=>{
+                use monkey_engine_core::title_mount::Node;
+                let generation=data["reader_generation"].as_u64().ok_or_else(||invalid("reader generation"))?;
+                let path=data["path"].as_str().ok_or_else(||invalid("title file"))?;
+                if obj.len()!=2||path.len()>4096||path.contains(['\\','\0'])||
+                    path.split('/').any(|p|matches!(p,""|"."|"..")){
+                    return Err(invalid("relative title file required"));
+                }
+                app.tick(controller)?;
+                if controller.maintenance_blocked()||app.runtime.archive_attachment_status().is_some()||
+                    app.follow_up_pending(){return Err(invalid("idle unattached reader required"));}
+                let Node::File{length}=app.title_port(controller,generation)?.stat(path)? else{
+                    return Err(invalid("select a file"));
+                };
+                if length==0{return Err(invalid("empty file"));}
+                const WINDOW:u64=64*1024;
+                // Small files are covered once. Larger files get three disjoint windows.
+                let windows=if length<=3*WINDOW{vec![(0,length)]}
+                    else{vec![(0,WINDOW),((length-WINDOW)/2,WINDOW),(length-WINDOW,WINDOW)]};
+                let before=controller.stats();
+                let start=Instant::now();
+                let mut total=0;
+                for &(offset,count) in &windows{
+                    let bytes=controller.warm_verified_ram(|c|Ok(app.read_mounted_title_file(c,generation,
+                        path,offset,count as usize,false))).map_err(io::Error::other)??;
+                    if bytes.len()!=count as usize{return Err(invalid("short title read"));}
+                    total+=count;
+                }
+                Ok(json!({"reader_generation":generation,"path":path,"file_bytes":length.to_string(),
+                    "sample_bytes":total,"windows":windows.len(),"elapsed_us":start.elapsed().as_micros() as u64,
+                    "blocks":super::read_activity::Activity::between(before,controller.stats()).json()}))
+            }
             "reader-directory"=>{
                 use monkey_engine_core::title_mount::Node;
                 let generation=data["reader_generation"].as_u64().ok_or_else(||invalid("reader generation"))?;
@@ -915,7 +950,7 @@ impl NetworkWeb{
             "check-home-reader"=>{
                 let generation=data["reader_generation"].as_u64().ok_or_else(||invalid("reader generation"))?;
                 if obj.len()!=1{return Err(invalid("unexpected reader check field"));}
-                app.check_home_reader(controller,generation)
+                controller.warm_verified_ram(|c|Ok(app.check_home_reader(c,generation))).map_err(io::Error::other)?
             },
             "mount-home"=>{
                 let generation=data["reader_generation"].as_u64().ok_or_else(||invalid("reader generation"))?;

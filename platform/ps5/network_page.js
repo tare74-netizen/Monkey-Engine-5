@@ -148,6 +148,25 @@ $('bn-cancel-batch').onclick=()=>{cancelBatch=true;$('bn-cancel-batch').disabled
 function learningOwner(owner){
     return ({server:'Server',local:'PS5','server-lan-local-usb':'Server (LAN) + PS5 (local)',off:'Off'})[owner]||'Unknown';
 }
+function blockActivity(b){
+    if(!b)return '';
+    const counts=[['Local reads',b.local_reads],['LAN reads',b.lan_reads],['SSD cache hits',b.ssd_hits],
+        ['Packed RAM hits',b.packed_ram_hits],['Decoded RAM hits',b.decoded_ram_hits]];
+    return counts.filter(([,n])=>n>0).map(([label,n])=>label+' '+n).join(' · ')||'No block counters recorded';
+}
+async function sampleReaderFile(generation,path,report){
+    if(!mountedTitle||mountedTitle.reader_generation!==generation||mountedTitle.attachment_state||homeInUse(mountedTitle))
+        throw Error('Select an idle, unattached reader.');
+    report.textContent='Reading sample…';
+    try{
+        const sample=await req('reader-sample',{reader_generation:generation,path});
+        if(sample.reader_generation!==generation||mountedTitle?.reader_generation!==generation||sample.path!==path)
+            throw Error('Reader changed. Reopen the file list.');
+        report.textContent=sample.sample_bytes+' bytes read in '+sample.windows+
+            (sample.windows===1?' range':' ranges')+' · '+(sample.elapsed_us/1000).toFixed(2)+' ms · '+blockActivity(sample.blocks);
+        result(report.textContent);
+    }catch(error){report.textContent='Sample failed · '+error.message;throw error;}
+}
 function clearReaderFiles(){
     const out=$('reader-directory');
     out.hidden=true;out.replaceChildren();
@@ -165,8 +184,15 @@ async function readerFiles(generation,path='',after=null){
     if(path)out.append(go('Up one folder',path.split('/').slice(0,-1).join('/')));
     if(after)out.append(go('First page',path));
     for(const entry of page.entries){
-        out.append(entry.directory?go(entry.name+'/',path?path+'/'+entry.name:entry.name):
-            node('p',entry.name+' · '+entry.bytes+' bytes'));
+        const full=path?path+'/'+entry.name:entry.name;
+        if(entry.directory){out.append(go(entry.name+'/',full));continue;}
+        out.append(node('p',entry.name+' · '+entry.bytes+' bytes'));
+        if(caps.reader_sample&&entry.bytes!=='0'&&!mountedTitle.attachment_state&&!homeInUse(mountedTitle)){
+            const report=node('p','');
+            const check=button('Sample '+entry.name,()=>run(()=>sampleReaderFile(generation,full,report)));
+            check.title='Read up to 192 KiB across the file. No contents are sent to the browser.';
+            out.append(check,report);
+        }
     }
     if(!page.entries.length)out.append(node('p','Empty folder'));
     if(page.next)out.append(go('Next page',path,page.next));
@@ -201,7 +227,7 @@ function showReaderDelivery(v){
     const row=$('reader-delivery'),d=v?.reader_delivery;
     row.hidden=!v?.local_reader_socket;
     row.textContent=row.hidden?'':(d?.connected?'VFS client connected':d?'VFS client disconnected':'Waiting for VFS client')+
-        ' · '+(d?.reads??0)+' data reads · '+(d?.bytes??'0')+' bytes sent';
+        ' · '+(d?.reads??0)+' data reads · '+(d?.bytes??'0')+' bytes sent'+(d?.blocks&&d.reads?' · '+blockActivity(d.blocks):'');
 }
 function updateMounted(v){
     showReaderDelivery(v);
