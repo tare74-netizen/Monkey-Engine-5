@@ -1,12 +1,11 @@
-Monkey Virtual Disc original code
-Copyright (c) 2026 Monkey Virtual Disc contributors
+Monkey Engine 5 — Monkey Incorporate
 
 SPDX-License-Identifier: GPL-3.0-or-later
 
-The original files authored for this package are offered under the GNU
-General Public License version 3 or any later version.
+The package is licensed under the GNU General Public License, version 3
+or (at your option) any later version, subject to applicable third-party
+license terms and existing copyright notices.
 
-See https://www.gnu.org/licenses/gpl-3.0.html for the full license.
-Third-party runtime source and binary components are bundled. Their respective
-license obligations remain applicable; see vendor/kraken-runtime/LICENSE,
-THIRD_PARTY_NOTICES in that directory, and SOURCE-PROVENANCE.txt.
+See COPYING for the full GPL version 3 text and PROVENANCE.md for
+historical source attribution. Third-party dependencies retain their
+respective licenses. No copyright ownership is transferred by this notice.
