@@ -113,7 +113,9 @@ if (( abi11 )); then
     test -f "$source_sysroot/lib/rustlib/src/rust/library/std/src/sys/fs/unix.rs" ||
         { echo 'Missing rust-src. Run rustup component add rust-src' >&2; exit 2; }
     mkdir -p "$private/bin" "$private/lib/rustlib"
-    cp -L --reflink=auto "$source_sysroot/bin/rustc" "$private/bin/rustc"
+    # Bypass rustup's cargo proxy: it can put the original rustc_driver
+    # ahead of this copy when Cargo starts rustc for build-std.
+    cp -L --reflink=auto "$source_sysroot/bin/rustc" "$source_sysroot/bin/cargo" "$private/bin/"
     for item in "$source_sysroot"/lib/* "$source_sysroot"/lib/rustlib/*; do
         relative=${item#"$source_sysroot"/}
         case "$relative" in
@@ -126,9 +128,22 @@ if (( abi11 )); then
     printf 'Private ABI11 compiler and Rust sources ready (documentation omitted).\n'
     export PATH="$work/toolchain/bin:$PATH"
     export RUSTC="$work/toolchain/bin/rustc"
+    export LD_LIBRARY_PATH="$private/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     [[ "$(rustc --print sysroot)" == "$work/toolchain" ]]
     python3 tools/prepare-ps5-abi11.py "$work/toolchain"
     unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+    # Check the compiler as invoked by Cargo, before enabling build-std.
+    check_dir="$work/sysroot-check"
+    mkdir -p "$check_dir/src"
+    printf '[workspace]\n[package]\nname="abi11-check"\nversion="0.0.0"\nedition="2021"\n' > "$check_dir/Cargo.toml"
+    touch "$check_dir/src/lib.rs"
+    cargo_root=$(RUSTC_BOOTSTRAP=1 cargo -Z unstable-options rustc --offline \
+        --manifest-path "$check_dir/Cargo.toml" --print sysroot)
+    if [[ "$cargo_root" != "$private" ]]; then
+        printf 'ABI11 sysroot mismatch: Cargo selected %s, expected %s\n' "$cargo_root" "$private" >&2
+        exit 1
+    fi
+    printf 'Cargo ABI11 private sysroot: PASS\n'
     export CARGO_TARGET_X86_64_UNKNOWN_FREEBSD_RUSTFLAGS='--cfg=libc_unstable_freebsd_version="11"'
     export MONKEY_DIAGNOSTIC_ABI=freebsd11
 elif [[ "$mode" == target ]]; then
