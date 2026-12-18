@@ -111,3 +111,16 @@ link succeeds, the target static archive, header, link-only client ELF
 and client.sha256. The client probe references all eight functions without
 opening a reader. Do not deploy the link probe. Linking does not test
 console execution, socket permissions or native archive attachment.
+
+### Live read check
+
+With an idle, unattached reader, browse its files and choose **Check VFS** on a nonempty file.
+The management process opens a private Unix socket pair and runs a Rust client against
+the current generation. It checks the file size and reads up to 192 KiB in one or three
+windows. The browser receives counts and timing only. These reads can warm RAM and
+are excluded from local learning and delivery counters. The check does not require
+the named listener or exercise an external C client, an OS mount or a game launch.
+
+Run `bash tools/verify-management-wsl.sh` from the repository root.
+Each run prints a compact summary and saves it beside the logs in
+`target/management-check.*/summary.txt`. A failed run preserves the failing exit code.

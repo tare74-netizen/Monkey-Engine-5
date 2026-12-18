@@ -154,15 +154,16 @@ function blockActivity(b){
         ['Packed RAM hits',b.packed_ram_hits],['Decoded RAM hits',b.decoded_ram_hits]];
     return counts.filter(([,n])=>n>0).map(([label,n])=>label+' '+n).join(' · ')||'No block counters recorded';
 }
-async function sampleReaderFile(generation,path,report){
+async function sampleReaderFile(generation,path,report,socket=false){
     if(!mountedTitle||mountedTitle.reader_generation!==generation||mountedTitle.attachment_state||homeInUse(mountedTitle))
         throw Error('Select an idle, unattached reader.');
     report.textContent='Reading sample…';
     try{
-        const sample=await req('reader-sample',{reader_generation:generation,path});
+        const sample=await req(socket?'socket-sample':'reader-sample',{reader_generation:generation,path});
         if(sample.reader_generation!==generation||mountedTitle?.reader_generation!==generation||sample.path!==path)
             throw Error('Reader changed. Reopen the file list.');
-        report.textContent=sample.sample_bytes+' bytes read in '+sample.windows+
+        if(socket&&sample.via_socket!==true)throw Error('Socket path not confirmed.');
+        report.textContent=(socket?'VFS socket verified · ':'')+sample.sample_bytes+' bytes read in '+sample.windows+
             (sample.windows===1?' range':' ranges')+' · '+(sample.elapsed_us/1000).toFixed(2)+' ms · '+blockActivity(sample.blocks);
         result(report.textContent);
     }catch(error){report.textContent='Sample failed · '+error.message;throw error;}
@@ -191,7 +192,13 @@ async function readerFiles(generation,path='',after=null){
             const report=node('p','');
             const check=button('Sample '+entry.name,()=>run(()=>sampleReaderFile(generation,full,report)));
             check.title='Read up to 192 KiB across the file. No contents are sent to the browser.';
-            out.append(check,report);
+            out.append(check);
+            if(caps.socket_sample){
+                const via=button('Check VFS · '+entry.name,()=>run(()=>sampleReaderFile(generation,full,report,true)));
+                via.title='Read through a separate local socket client. No export or launch.';
+                out.append(via);
+            }
+            out.append(report);
         }
     }
     if(!page.entries.length)out.append(node('p','Empty folder'));

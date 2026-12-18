@@ -686,6 +686,19 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
         assert_eq!(loose["blocks"]["lan_reads"],0);
     }
     assert_eq!(c.learning_report(),Some(profile));
+    let before=app.mounted_title_status().unwrap()["reader_delivery"].clone();
+    for gen in [generation+1,generation]{
+        let body=json!({"reader_generation":gen,"path":"a/b.bin"}).to_string();
+        let (code,report)=web.dispatch(&mut app,&mut c,&maps,"POST","/api/banana-network/socket-sample",body.as_bytes()).unwrap();
+        if gen!=generation{assert_eq!(code,409);continue;}
+        assert_eq!(code,200,"{report}");
+        assert_eq!(report["via_socket"],true);
+        assert_eq!(report["sample_bytes"],196608);
+        assert_eq!(report["windows"],3);
+        assert!(report.get("data").is_none());
+    }
+    assert_eq!(app.mounted_title_status().unwrap()["reader_delivery"],before);
+    assert_eq!(c.learning_report(),Some(profile));
     // An independent local consumer uses the same generation and read map.
     use application_owner::reader_socket::ReaderSocket;
     use std::{io::{BufRead,BufReader,Read,Write},os::unix::{fs::PermissionsExt,net::UnixStream}};

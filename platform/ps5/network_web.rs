@@ -666,7 +666,7 @@ impl NetworkWeb{
                         crate::native_observe::installation_evidence))
                 },
                 "capabilities"=>Ok(json!({"settings":true,"browse":true,"test":true,"profile":true,
-                    "cache_maintenance":true,"stage_metadata":true,"read_map_maintenance":true,"archive_catalogue_view":true,"rebuild_cache":true,"local_rebuild_cache":controller.title_cache_usage().is_some(),"reader_recovery":true,"reader_installed_launch":true,"title_export":title_copy::slot(&self.settings,&self.local_roots).is_some(),"package_copy":self.inbox().is_some(),"title_preparation":true,"title_reader":true,"reader_directory":true,"reader_sample":true,"dual_reader":true,"adaptive_network":controller.current_settings().local_writes_allowed&&controller.title_cache_usage().is_some(),"direct_reader":true,"native_mount":app.archive_home_available(),"mounted_workflow":app.archive_home_available(),"export_workflow":app.install_recovery_ready()&&crate::native_actions::title_dir_available(),
+                    "cache_maintenance":true,"stage_metadata":true,"read_map_maintenance":true,"archive_catalogue_view":true,"rebuild_cache":true,"local_rebuild_cache":controller.title_cache_usage().is_some(),"reader_recovery":true,"reader_installed_launch":true,"title_export":title_copy::slot(&self.settings,&self.local_roots).is_some(),"package_copy":self.inbox().is_some(),"title_preparation":true,"title_reader":true,"reader_directory":true,"reader_sample":true,"socket_sample":true,"dual_reader":true,"adaptive_network":controller.current_settings().local_writes_allowed&&controller.title_cache_usage().is_some(),"direct_reader":true,"native_mount":app.archive_home_available(),"mounted_workflow":app.archive_home_available(),"export_workflow":app.install_recovery_ready()&&crate::native_actions::title_dir_available(),
                     "home_diagnostics":true,"installed_candidate_observation":true,"management_log":true,"management_stop":true,"standard_install_request":true,"directory_registration":crate::native_actions::title_dir_available(),"standard_launch_request":true,"follow_installation":true,"native_install":false,"native_repair":false,
                     "native_home":app.status().home.state!=monkey_engine_core::home_lifecycle::State::Unavailable,"native_playgo":false,"native_notifications":false,"runtime_log":true})),
                 "logs"=>self.logs(app.network_catalogue().config().logging),
@@ -892,7 +892,7 @@ impl NetworkWeb{
                 self.archive_view=None;
                 Ok(result)
             },
-            "reader-sample"=>{
+            "reader-sample"|"socket-sample"=>{
                 use monkey_engine_core::title_mount::Node;
                 let generation=data["reader_generation"].as_u64().ok_or_else(||invalid("reader generation"))?;
                 let path=data["path"].as_str().ok_or_else(||invalid("title file"))?;
@@ -913,14 +913,21 @@ impl NetworkWeb{
                     else{vec![(0,WINDOW),((length-WINDOW)/2,WINDOW),(length-WINDOW,WINDOW)]};
                 let before=controller.stats();
                 let start=Instant::now();
-                let mut total=0;
-                for &(offset,count) in &windows{
-                    let bytes=controller.warm_verified_ram(|c|Ok(app.read_mounted_title_file(c,generation,
-                        path,offset,count as usize,false))).map_err(io::Error::other)??;
-                    if bytes.len()!=count as usize{return Err(invalid("short title read"));}
-                    total+=count;
-                }
-                Ok(json!({"reader_generation":generation,"path":path,"file_bytes":length.to_string(),
+                let socket=op=="socket-sample";
+                let total=if socket{
+                    controller.warm_verified_ram(|c|Ok(super::reader_socket::check_ranges(
+                        app,c,generation,path,length,&windows))).map_err(io::Error::other)??
+                }else{
+                    let mut total=0;
+                    for &(offset,count) in &windows{
+                        let bytes=controller.warm_verified_ram(|c|Ok(app.read_mounted_title_file(c,generation,
+                            path,offset,count as usize,false))).map_err(io::Error::other)??;
+                        if bytes.len()!=count as usize{return Err(invalid("short title read"));}
+                        total+=count;
+                    }
+                    total
+                };
+                Ok(json!({"reader_generation":generation,"path":path,"via_socket":socket,"file_bytes":length.to_string(),
                     "sample_bytes":total,"windows":windows.len(),"elapsed_us":start.elapsed().as_micros() as u64,
                     "blocks":super::read_activity::Activity::between(before,controller.stats()).json()}))
             }

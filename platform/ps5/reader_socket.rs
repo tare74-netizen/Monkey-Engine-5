@@ -114,7 +114,7 @@ impl Peer{
             app.delivery.connected=false;*slot=None;return Ok(false);
         }
         if paused{peer.since=Instant::now();}
-        match peer.step(app,controller){
+        match peer.step(app,controller,true){
             Ok(())=>Ok(true),
             Err(e) if e.kind()==io::ErrorKind::WouldBlock=>Ok(false),
             Err(_)=>{app.delivery.connected=false;*slot=None;Ok(false)}
@@ -162,7 +162,7 @@ fn dispatch<P:ActivityProvider,S:HomeService>(app:&mut NativeApplication<P,Archi
 }
 impl Peer{
     fn step<P:ActivityProvider,S:HomeService>(&mut self,app:&mut NativeApplication<P,ArchiveSession,S>,
-        controller:&mut Controller<'_>)->io::Result<()>{
+        controller:&mut Controller<'_>,record:bool)->io::Result<()>{
         if self.sent==self.reply.len(){
             let mut buf=[0;MAX_REQUEST];
             let n=self.stream.read(&mut buf)?;
@@ -191,8 +191,48 @@ impl Peer{
         self.sent+=n;
         if self.sent==self.reply.len(){
             self.since=Instant::now();
-            if self.valid_reply{app.delivery.sent(self.generation,self.payload,self.activity);}
+            if record&&self.valid_reply{app.delivery.sent(self.generation,self.payload,self.activity);}
         }
         Ok(())
     }
+}
+
+/// Check a separate client against the live generation, without displacing
+/// the normal reader or reporting diagnostic traffic as game delivery.
+pub(super) fn check_ranges<P:ActivityProvider,S:HomeService>(
+    app:&mut NativeApplication<P,ArchiveSession,S>,controller:&mut Controller<'_>,
+    generation:u64,path:&str,length:u64,windows:&[(u64,u64)],
+)->io::Result<u64>{
+    use monkey_engine_core::monkey_vfs::SocketTitle;
+    let title=app.mounted_identity.as_ref().ok_or_else(invalid)?.title_id.clone();
+    let (client,server)=UnixStream::pair()?;
+    let mut peer=Peer::new(server,generation)?;
+    std::thread::scope(|scope|{
+        let worker=std::thread::Builder::new().name("mmv-check".into()).spawn_scoped(scope,move||{
+            let mut view=SocketTitle::from_stream(client,generation,&title)?;
+            if view.lookup(path)?!=(Node::File{length}){return Err(invalid());}
+            let mut total=0;
+            for &(offset,count) in windows{
+                let bytes=view.range(path,offset,count as usize)?;
+                if bytes.len()!=count as usize{return Err(io::Error::other("short socket read"));}
+                total+=count;
+            }
+            Ok(total)
+        })?;
+        let start=Instant::now();
+        while !worker.is_finished(){
+            if start.elapsed()>=TIMEOUT{
+                drop(peer);
+                let _=worker.join();
+                return Err(io::Error::new(io::ErrorKind::TimedOut,"reader check timed out"));
+            }
+            match peer.step(app,controller,false){
+                Ok(())=>{},
+                Err(e) if e.kind()==io::ErrorKind::WouldBlock=>std::thread::sleep(Duration::from_millis(1)),
+                Err(_)=>break,
+            }
+        }
+        drop(peer);
+        worker.join().map_err(|_|io::Error::other("reader check stopped"))?
+    })
 }
