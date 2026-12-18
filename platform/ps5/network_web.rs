@@ -3,6 +3,8 @@
 //! The application HTTP owner must restrict LAN access, bound the HTTP body,
 //! serialize dispatch, and supply its existing Controller and private roots.
 //! Native registration and runtime overlays are not emulated here.
+#[path="title_copy.rs"]
+mod title_copy;
 use super::NativeApplication;
 use monkey_engine_core::{controller::Controller,home_lifecycle::HomeService,
     offline_archive::ArchiveSession,platform::ActivityProvider,
@@ -191,6 +193,7 @@ impl ArchiveView{
 }
 
 pub struct NetworkWeb{
+    export:Option<title_copy::Export>,
     copy:Option<PackageCopy>,
     settings:PathBuf,profiles:PathBuf,catalogue:Option<Value>,progress:Value,
     log_state:&'static str,
@@ -213,7 +216,7 @@ pub struct NetworkWeb{
 impl NetworkWeb{
     pub fn new(private_root:&Path)->io::Result<Self>{
         if !std::fs::symlink_metadata(private_root)?.is_dir(){return Err(invalid("private web root"));}
-        Ok(Self{copy:None,recovery_generation:None,manual_recovery:false,recovery_paused:false,
+        Ok(Self{export:None,copy:None,recovery_generation:None,manual_recovery:false,recovery_paused:false,
             recovery:json!({"state":"idle"}),runtime_events:Default::default(),started:Instant::now(),next_probe:None,
             settings:private_root.to_path_buf(),profiles:private_root.join("title-profiles"),
             catalogue:None,progress:json!({"active":false,"phase":"idle"}),log_state:"ready",local_roots:Vec::new(),allowed_local_roots:Vec::new(),local_catalogue:None,local_generation:0,package_snapshot:None,stop_requested:false,archive_view:None,archive_view_id:0})
@@ -356,6 +359,7 @@ impl NetworkWeb{
         (1..=4_194_304).contains(&mib).then_some((inbox,mib*1024*1024))
     }
     fn expire_copy(&mut self){
+        if self.export.as_ref().is_some_and(|job|job.last.elapsed().as_secs()>=60){self.export=None;}
         if self.copy.as_ref().is_some_and(|job|job.last.elapsed().as_secs()>=60){self.copy=None;}
     }
     fn local_library(&mut self)->io::Result<Value>{
@@ -662,7 +666,7 @@ impl NetworkWeb{
                         crate::native_observe::installation_evidence))
                 },
                 "capabilities"=>Ok(json!({"settings":true,"browse":true,"test":true,"profile":true,
-                    "cache_maintenance":true,"stage_metadata":true,"read_map_maintenance":true,"archive_catalogue_view":true,"rebuild_cache":true,"local_rebuild_cache":controller.title_cache_usage().is_some(),"reader_recovery":true,"reader_installed_launch":true,"package_copy":self.inbox().is_some(),"title_preparation":true,"title_reader":true,"reader_directory":true,"dual_reader":true,"adaptive_network":controller.current_settings().local_writes_allowed&&controller.title_cache_usage().is_some(),"direct_reader":true,"native_mount":app.archive_home_available(),
+                    "cache_maintenance":true,"stage_metadata":true,"read_map_maintenance":true,"archive_catalogue_view":true,"rebuild_cache":true,"local_rebuild_cache":controller.title_cache_usage().is_some(),"reader_recovery":true,"reader_installed_launch":true,"title_export":title_copy::slot(&self.settings,&self.local_roots).is_some(),"package_copy":self.inbox().is_some(),"title_preparation":true,"title_reader":true,"reader_directory":true,"dual_reader":true,"adaptive_network":controller.current_settings().local_writes_allowed&&controller.title_cache_usage().is_some(),"direct_reader":true,"native_mount":app.archive_home_available(),
                     "home_diagnostics":true,"installed_candidate_observation":true,"management_log":true,"management_stop":true,"standard_install_request":true,"directory_registration":crate::native_actions::title_dir_available(),"standard_launch_request":true,"follow_installation":true,"native_install":false,"native_repair":false,
                     "native_home":app.status().home.state!=monkey_engine_core::home_lifecycle::State::Unavailable,"native_playgo":false,"native_notifications":false,"runtime_log":true})),
                 "logs"=>self.logs(app.network_catalogue().config().logging),
@@ -680,13 +684,41 @@ impl NetworkWeb{
             return Ok(json!({"follow_up":app.follow_up_status(),"installation_cancelled":false}));
         }
         if app.follow_up_pending()&&matches!(op,"install"|"register-folder"|"launch"|"launch-installed-copy"|
-            "mount-home"|"launch-mounted"|"reader-open"|"package-copy"|"management-stop"){
+            "mount-home"|"launch-mounted"|"reader-open"|"title-export"|"package-copy"|"management-stop"){
             return Err(invalid("finish or cancel pending launch first"));
         }
         if self.copy.is_some()&&!matches!(op,"package-next"|"package-cancel"){
             return Err(invalid("finish or cancel the current package copy"));
         }
+        if self.export.is_some()&&!matches!(op,"export-next"|"export-cancel"){
+            return Err(invalid("finish or cancel the current title export"));
+        }
         match op{
+            "title-export"=>{
+                let generation=data["reader_generation"].as_u64().ok_or_else(||invalid("reader generation"))?;
+                if obj.len()!=2||data["confirm"]!="export-full-title"{return Err(invalid("confirm full export"));}
+                let (out,limit)=title_copy::slot(&self.settings,&self.local_roots).ok_or_else(||invalid("empty private export slot required"))?;
+                let report=app.check_home_reader(controller,generation)?;
+                let id=report["title_id"].as_str().ok_or_else(||invalid("missing title"))?;
+                let job=title_copy::Export::start(out,limit,id,generation)?;
+                let response=job.status();
+                self.export=Some(job);Ok(response)
+            }
+            "export-next"|"export-cancel"=>{
+                let job=self.export.as_ref().ok_or_else(||invalid("export expired"))?;
+                if obj.len()!=2||data["ticket"]!=job.ticket||data["step"]!=job.step{return Err(invalid("stale export step"));}
+                let mut job=self.export.take().ok_or_else(||invalid("export expired"))?;
+                if op=="export-cancel"{return Ok(json!({"cancelled":true}));}
+                app.tick(controller)?;
+                if controller.native_activity()!=monkey_engine_core::guard::NativeActivity::Idle||
+                    app.runtime.installation_blocks()||app.runtime.launch_pending()||
+                    app.runtime.archive_attachment_status().is_some(){return Err(invalid("export interrupted by activity"));}
+                job.advance(&mut app.title_port(controller,job.generation)?)?;
+                let response=job.status();
+                if response["complete"]==false{self.export=Some(job);}
+                else{self.local_catalogue=None;self.package_snapshot=None;}
+                Ok(response)
+            }
             "package-copy"=>{
                 let generation=data["generation"].as_u64().ok_or_else(||invalid("package generation"))?;
                 let key=data["path"].as_str().ok_or_else(||invalid("package path"))?;

@@ -147,6 +147,14 @@ const fetch=async(url,options)=>{
         reader={...reader,attachment_state:null,native_mount:false,home_ready:false,home_state:'Unregistered'};
         throw Error('Lost unmount response');
     }
+    case 'title-export':
+        assert.deepEqual(JSON.parse(options.body),{reader_generation:reader.reader_generation,confirm:'export-full-title'});
+        data={scanning:true,step:0,ticket:'one',complete:false};break;
+    case 'export-next':
+        assert.deepEqual(JSON.parse(options.body),{step:0,ticket:'one'});
+        data={complete:true,source_key:'/out/'+reader.title_id,bytes:1024};
+        local.items.push({source:'local',format:'Folder',source_key:data.source_key,title_id:reader.title_id,name:'Exported',directory_ready:true});
+        break;
     case 'reader-close':{
         closeCalls++;
         const v=JSON.parse(options.body);assert.deepEqual(v,{reader_generation:reader.reader_generation,confirm:'close-title-reader'});
@@ -566,6 +574,15 @@ async function test(){
     await get('check-home-reader').onclick();
     assert.match(get('home-file-report').textContent,/Title ID matched.*sample readable.*attachment unavailable/);
     assert(reader);
+    assert(get('export-title').hidden);
+    evalPage('caps.title_export=true;updateMounted(mountedTitle)');
+    assert(!get('export-title').hidden);
+    await get('export-title').onclick();
+    assert.equal(reader,null);
+    assert.match(get('bn-result').textContent,/Local folder ready/);
+    assert.equal(evalPage('selection().entry.source_key'),local.items.at(-1).source_key);
+    evalPage('selectSource(localItems[0])');
+    await findButton(details,'Open and check Home files').onclick();
     await get('launch-installed-copy').onclick();
     assert.equal(reader,null);
     assert.equal(evalPage('launchJob.generation'),22);

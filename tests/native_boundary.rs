@@ -601,6 +601,40 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
     assert_eq!(opened["mounted_title"]["ssd_learning"],false);
     assert!(!app.reconnect_enabled());
     let generation=opened["reader_generation"].as_u64().unwrap();
+    let out=dir.0.join("title-export");
+    let start_export=json!({"reader_generation":generation,"confirm":"export-full-title"}).to_string();
+    let mut post=|op:&str,body:&str|web.dispatch(&mut app,&mut c,&maps,"POST",
+        &format!("/api/banana-network/{op}"),body.as_bytes()).unwrap();
+    assert_eq!(post("title-export",&start_export).0,409);
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(&out).unwrap();
+    fs::write(dir.0.join("title-export-mib"),"32").unwrap();
+    web.bind_local_roots(vec![source.clone(),out.clone()]).unwrap();
+    let mut post=|op:&str,body:&str|web.dispatch(&mut app,&mut c,&maps,"POST",
+        &format!("/api/banana-network/{op}"),body.as_bytes()).unwrap();
+    let token=|job:&serde_json::Value|json!({"ticket":job["ticket"],"step":job["step"]}).to_string();
+    let (code,job)=post("title-export",&start_export);
+    assert_eq!(code,200,"{job}");
+    let progress=post("export-next",&token(&job)).1;
+    assert_eq!(progress["complete"],false,"{progress}");
+    assert_eq!(post("export-next",&token(&job)).0,409);
+    assert_eq!(post("export-cancel",&token(&progress)).0,200);
+    assert!(!dir.0.join("title-export.partial").exists());
+    let mut job=post("title-export",&start_export).1;
+    for _ in 0..100{
+        let (code,next)=post("export-next",&token(&job));
+        assert_eq!(code,200,"{next}");
+        job=next;
+        if job["complete"]==true{break;}
+    }
+    assert_eq!(job["complete"],true);
+    let folder=out.join("PPSA12345");
+    assert_eq!(fs::read(folder.join("a/b.bin")).unwrap(),original);
+    assert_eq!(fs::read(folder.join("loose49")).unwrap(),b"x");
+    assert_eq!(fs::read(folder.join("sce_sys/icon0.png")).unwrap(),icon);
+    assert_eq!(post("title-export",&start_export).0,409);
+    let (_,scan)=web.dispatch(&mut app,&mut c,&maps,"GET","/api/banana-network/library",b"").unwrap();
+    assert!(scan["items"].as_array().unwrap().iter().any(|r|r["directory_ready"]==true&&r["source_key"]==job["source_key"]));
     let page=|path:&str,after:serde_json::Value|json!({"reader_generation":generation,"path":path,"after":after}).to_string();
     let endpoint="/api/banana-network/reader-directory";
     let (code,first)=web.dispatch(&mut app,&mut c,&maps,"POST",endpoint,page("",json!(null)).as_bytes()).unwrap();

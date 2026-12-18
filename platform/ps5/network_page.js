@@ -223,6 +223,8 @@ function updateMounted(v){
         (mountedTitle.map_reused===true?' · Read map reused':mountedTitle.map_reused===false?' · Read map created':'')+
         ' · '+mountedTitle.files+' files · Reader open · '+
         (mountedTitle.local_reader_socket?'Local reader socket ready · Generation '+mountedTitle.reader_generation+' · ':'')+nativeText):'';
+    $('export-title').hidden=!caps.title_export||!mountedTitle||!!attachment;
+    $('export-title').disabled=homeInUse(mountedTitle)||!!mountedTitle?.mounted_run;
     $('check-home-reader').disabled=!mountedTitle||!!attachment||homeInUse(mountedTitle);
     $('home-file-report').textContent='';
     const copy=$('launch-installed-copy');
@@ -562,6 +564,38 @@ $('bn-clear-old-cache').onclick=()=>run(async()=>{
 });
 $('bn-logs').onclick=()=>run(async()=>result(await req('logs')));
 $('detach-title-home').onclick=()=>run(detachTitleHome);
+$('export-title').onclick=()=>run(async()=>{
+    const active=mountedTitle;
+    if(!active||active.attachment_state||homeInUse(active)||!caps.title_export)throw Error('Refresh the reader first.');
+    if(!confirm('Write a full uncompressed copy of '+active.title_id+' to the private local folder and close the reader on success? Registration and launch are separate actions.')){
+        message('Export cancelled.');$('bn-progress-title').textContent='Cancelled';$('bn-progress').value=0;return false;
+    }
+    const cancel=$('cancel-title-export');
+    let cancelled=false,job;
+    cancel.hidden=false;cancel.onclick=()=>{cancelled=true;};
+    const token=()=>({ticket:job.ticket,step:job.step});
+    try{
+        job=await req('title-export',{reader_generation:active.reader_generation,confirm:'export-full-title'});
+        while(!job.complete){
+            if(cancelled){
+                await req('export-cancel',token());
+                message('Export cancelled. Reader remains open.');$('bn-progress-title').textContent='Cancelled';$('bn-progress').value=0;return false;
+            }
+            $('bn-progress-title').textContent=job.scanning?'Checking title size':'Exporting title';
+            if(!job.scanning&&job.size)$('bn-progress').value=Math.floor(100*job.bytes/job.size);
+            message(job.scanning?'Checking title size…':job.bytes+' / '+job.size+' bytes written');
+            job=await req('export-next',token());
+        }
+        caps.title_export=false;
+        if(mountedTitle?.reader_generation!==active.reader_generation)throw Error('Copy complete. Reader changed. Rescan local sources.');
+        try{await closeTitleReader();}catch{throw Error('Copy complete. Check the reader status and rescan local sources.');}
+        await refreshLibrary();
+        const folder=localItems.find(x=>x.format==='Folder'&&x.source_key===job.source_key&&x.title_id===active.title_id);
+        if(!folder||!selectSource(folder))throw Error('Copy complete. Select the exported folder in the local library.');
+        $('format-filter').value='all';$('search').value='';renderLibrary();
+        result('Local folder ready · '+job.bytes+' bytes. Review the folder and choose registration separately.');
+    }finally{cancel.hidden=true;cancel.onclick=null;}
+});
 $('close-title-reader').onclick=()=>run(closeTitleReader);
 $('check-home-reader').onclick=()=>run(checkCurrentReader);
 async function checkCurrentReader(){
