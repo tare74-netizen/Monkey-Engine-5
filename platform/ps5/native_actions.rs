@@ -72,7 +72,7 @@ pub use self::ps5_home_service::Ps5HomeService;
 
 extern "C" {
     fn monkey_ps5_title_dir_available()->i32;
-    fn monkey_ps5_register_title_dir(parent:*const c_char,title:*const u8,size:u32,attempted:*mut i32)->i32;
+    pub(crate) fn monkey_ps5_register_title_dir(parent:*const c_char,title:*const u8,size:u32,attempted:*mut i32)->i32;
 }
 pub fn title_dir_available()->bool{
     // SAFETY: checks whether the SDK symbol resolved, no side effects.

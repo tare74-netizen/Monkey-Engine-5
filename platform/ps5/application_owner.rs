@@ -70,6 +70,7 @@ impl FollowUp {
 /// lifetime. The map lock is not reopened on each request.
 struct NetworkService {
     http: network_http::NetworkHttp,
+    media: Option<network_http::NetworkHttp>,
     web: network_web::NetworkWeb,
     maps: monkey_engine_core::persistent_index::NetworkGenerations,
 }
@@ -477,8 +478,18 @@ impl<P: ActivityProvider, S: HomeService>
         let bound=http.local_addr()?;
         web.initialize(self)?;
         self.bind_title_profiles(settings_root)?;
-        self.network_service=Some(NetworkService{http,web,maps});
+        self.network_service=Some(NetworkService{http,web,maps,media:None});
         Ok(bound)
+    }
+
+    #[cfg(target_os="freebsd")]
+    pub(crate) fn enable_media_listener(&mut self,bound:std::net::SocketAddr)->io::Result<()>{
+        use std::net::{Ipv4Addr,SocketAddrV4};
+        let service=self.network_service.as_mut().ok_or_else(||io::Error::other("listener unavailable"))?;
+        if bound.ip()!=Ipv4Addr::LOCALHOST{
+            service.media=Some(network_http::NetworkHttp::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST,bound.port()))?);
+        }
+        Ok(())
     }
 
     /// Bind owner-selected local source roots for the shared library page.
@@ -508,9 +519,14 @@ impl<P: ActivityProvider, S: HomeService>
             LifecyclePoll{status:self.runtime.status(),activity_error:None,installation_error:None}
         };
         let handled=if let Some(mut service)=self.network_service.take(){
-            let result=if service.web.stop_requested(){Ok(false)}else{
+            let mut result=if service.web.stop_requested(){Ok(false)}else{
                 service.http.poll(&mut service.web,self,controller,&service.maps)
             };
+            if matches!(result,Ok(false))&&!service.web.stop_requested(){
+                if let Some(media)=service.media.as_ref(){
+                    result=media.poll(&mut service.web,self,controller,&service.maps);
+                }
+            }
             if matches!(result,Ok(false))&&!service.web.stop_requested()&&!service.web.folder_active(){
                 service.web.recovery_tick(self,controller);
             }

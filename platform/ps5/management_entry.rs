@@ -6,6 +6,10 @@ use monkey_engine_core::{controller::Controller,offline_archive::ArchiveSession,
     settings::Settings,source_catalog::SourceCatalog};
 use std::{fs,io::{self,Read},net::SocketAddrV4,path::{Path,PathBuf},time::{Duration,Instant}};
 
+#[cfg(any(test,target_os="freebsd"))]
+#[path="media_tile.rs"]
+mod media_tile;
+
 const MAX_CONFIG:u64=8192;
 fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidInput,"invalid management configuration")}
 struct Config{address:SocketAddrV4,duration:Option<Duration>,roots:Vec<PathBuf>,idle_ssd:bool}
@@ -118,12 +122,25 @@ fn serve(config:Config,root:&Path)->io::Result<()>{
     if reader.is_some(){println!("Local reader socket ready");}
     let mode=if config.duration.is_some(){"bounded session"}else{"continuous session"};
     println!("Monkey management ready: {bound}; Monkey Mount {}; {mode}; standard native actions require confirmed idle",monkey_engine_core::product_version());
+    #[cfg(target_os="freebsd")]
+    let mut media_pending=match app.enable_media_listener(bound){
+        Ok(())=>true,
+        Err(e)=>{eprintln!("Media listener unavailable: {e}");false}
+    };
     let start=Instant::now();
     let reason=loop{
         if app.can_stop_management()&&config.duration.is_some_and(|duration|start.elapsed()>=duration){
             break "session deadline";
         }
         app.poll_network_event_loop(&mut controller)?;
+        #[cfg(target_os="freebsd")]
+        if media_pending&&!app.management_stop_requested()&&app.standard_actions_available(&controller){
+            media_pending=false;
+            match media_tile::register(root,bound.port()){
+                Ok(status)=>println!("Monkey Mount 5 Media shortcut: {status}"),
+                Err(e)=>eprintln!("Media shortcut unavailable: {e}"),
+            }
+        }
         // The HTTP response has been sent and the service is back with its owner.
         if app.management_stop_requested()&&app.can_stop_management(){
             break "operator request";

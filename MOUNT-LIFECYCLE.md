@@ -184,3 +184,19 @@ console behavior. Use a disposable test title with a known ID.
    The remaining integration is an authorized consumer that actually serves
    the launched application's file requests and confirms attachment and
    release. Neither plugin inventory nor full export proves direct playback.
+
+## Monkey Mount 5 Media shortcut
+
+The console build attempts a single web shortcut registration after the
+management listener starts and the application observes idle. The tile uses
+ID `MMNT50001`, the project's 512×512 RC8 icon (`rc6/newui/icon0.png` in
+Monkey-Mount tag v4.4-rc8), and the configured management port on 127.0.0.1.
+When the main listener uses a LAN address, the local listener shares the
+same controller. The underlying management process must already be running.
+
+Check the console log for the Media shortcut result. The SDK request is
+limited to this title. Existing title data, conflicting ownership markers
+and changed ports are left untouched. Keep the port stable. Registration
+evidence does not establish Media visibility. Verify the tile opens the UI
+and that the LAN view shows the same state. The shortcut cannot boot an ELF
+or start an archived title.
