@@ -511,7 +511,7 @@ impl<P: ActivityProvider, S: HomeService>
             let result=if service.web.stop_requested(){Ok(false)}else{
                 service.http.poll(&mut service.web,self,controller,&service.maps)
             };
-            if matches!(result,Ok(false))&&!service.web.stop_requested(){
+            if matches!(result,Ok(false))&&!service.web.stop_requested()&&!service.web.folder_active(){
                 service.web.recovery_tick(self,controller);
             }
             self.network_service=Some(service);
@@ -543,7 +543,8 @@ impl<P: ActivityProvider, S: HomeService>
     /// Closing this owner is distinct from ending a native title or changing
     /// the console's foreground state. An unresolved owned operation must settle.
     pub fn can_stop_management(&self)->bool{
-        !self.follow_up_pending()&&!self.runtime.has_preview()&&self.network_policy.is_none()
+        !self.network_service.as_ref().is_some_and(|s|s.web.folder_active())
+            &&!self.follow_up_pending()&&!self.runtime.has_preview()&&self.network_policy.is_none()
             &&!self.runtime.installation_blocks()&&!self.runtime.launch_pending()
             &&matches!(self.runtime.home_status().state,State::Unavailable|State::Unregistered)
     }
@@ -565,6 +566,9 @@ impl<P: ActivityProvider, S: HomeService>
 
     /// Close only the management listener; never silently release a reader.
     pub fn stop_network_web(&mut self)->io::Result<()>{
+        if self.network_service.as_ref().is_some_and(|s|s.web.folder_active()){
+            return Err(io::Error::other("unmount folder first"));
+        }
         if self.runtime.has_preview()||self.network_policy.is_some(){
             return Err(io::Error::new(io::ErrorKind::WouldBlock,"close reader first"));
         }

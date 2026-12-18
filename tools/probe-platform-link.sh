@@ -107,8 +107,23 @@ export CARGO_TARGET_DIR="$work/cargo"
 export MONKEY_DIAGNOSTIC_ABI=host
 if (( abi11 )); then
     source_sysroot="$(rustc --print sysroot)"
-    mkdir "$work/toolchain"
-    cp -a --reflink=auto "$source_sysroot/." "$work/toolchain/"
+    # rustc derives its sysroot from its real executable path. Isolate that
+    # binary and the editable rust-src tree, sharing only unmodified libraries.
+    private="$work/toolchain"
+    test -f "$source_sysroot/lib/rustlib/src/rust/library/std/src/sys/fs/unix.rs" ||
+        { echo 'Missing rust-src. Run rustup component add rust-src' >&2; exit 2; }
+    mkdir -p "$private/bin" "$private/lib/rustlib"
+    cp -L --reflink=auto "$source_sysroot/bin/rustc" "$private/bin/rustc"
+    for item in "$source_sysroot"/lib/* "$source_sysroot"/lib/rustlib/*; do
+        relative=${item#"$source_sysroot"/}
+        case "$relative" in
+            lib/rustlib|lib/rustlib/src) continue ;;
+            lib/librustc_driver*.so) cp -L --reflink=auto "$item" "$private/lib/"; continue ;;
+        esac
+        ln -s "$item" "$private/$relative"
+    done
+    cp -a --reflink=auto "$source_sysroot/lib/rustlib/src" "$private/lib/rustlib/src"
+    printf 'Private ABI11 compiler and Rust sources ready (documentation omitted).\n'
     export PATH="$work/toolchain/bin:$PATH"
     export RUSTC="$work/toolchain/bin/rustc"
     [[ "$(rustc --print sysroot)" == "$work/toolchain" ]]

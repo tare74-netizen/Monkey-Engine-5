@@ -1119,7 +1119,7 @@ function renderLibrary(){
     }
     if(!rows.length)out.append(node('p',filter==='installed'?'No confirmed installed titles among checked candidates. Rescan to refresh.':'No matching candidates. Connect and rescan configured sources.'));
     const s=selection(),detail=$('source-details');
-    const signature=JSON.stringify([selectedGroup,selectedKey,s?.group.sources.map(g=>g.key),catalogueGeneration,localGeneration,mountedTitle?.reader_generation,ready,caps.title_reader]);
+    const signature=JSON.stringify([selectedGroup,selectedKey,s?.group.sources.map(g=>g.key),catalogueGeneration,localGeneration,mountedTitle?.reader_generation,ready,caps.title_reader,caps.folder_mount,caps.folder_view]);
     if(profileDirty&&detail.dataset.signature===signature)return;
     if(detail.dataset.signature!==signature){profileDirty=false;detail.dataset.signature=signature;showDetails(s);}
 }
@@ -1156,8 +1156,25 @@ async function browseArchive(g){
     }
     show(page);
 }
+async function changeFolderView(op,body){
+    try{
+        const reply=await req(op,body);
+        caps.folder_view=reply.folder_view;
+        result(reply);
+    }catch(error){
+        try{caps=await req('capabilities');}catch{}
+        throw error;
+    }finally{renderLibrary();}
+}
 function showDetails(sel){
     const out=$('source-details');out.replaceChildren();
+    if(caps.folder_view){
+        const view=caps.folder_view;
+        out.append(node('h3',view.title_id),node('p',view.confirmed?'Read-only folder mounted':'Folder mount unconfirmed'),
+            node('p',view.target),button('Unmount folder',()=>run(()=>changeFolderView('unmount-folder',
+                {ticket:view.ticket,confirm:'unmount-read-only'}))));
+        return;
+    }
     if(!sel){out.append(node('h3','Choose a title'));return;}
     const {group,entry:g}=sel;
     out.append(node('h3',group.name),node('p',group.title_id||'Unverified title ID'),node('h3','Source for settings'));
@@ -1239,6 +1256,14 @@ function showDetails(sel){
         rebuild.disabled=!caps.local_rebuild_cache;
         rebuild.title=rebuild.disabled?'Private title cache is offline':'Clear cached availability without deleting archive data';
         out.append(verify,rebuild);
+    }
+    if(group.title_id&&g.source==='local'&&g.format==='Folder'&&caps.folder_mount&&g.directory_ready){
+        const gen=localGeneration;
+        out.append(button('Mount folder read-only',()=>run(async()=>{
+            if(gen!==localGeneration||selection()?.entry?.key!==g.key)throw Error('Refresh folder selection');
+            if(!confirm('Mount '+group.title_id+' in a private read-only folder? This does not register or launch the title.'))return;
+            await changeFolderView('mount-folder',{generation:gen,source_key:g.source_key,title_id:group.title_id,confirm:'mount-read-only'});
+        })));
     }
     if(group.title_id&&g.source==='local'&&g.format==='Folder'&&caps.directory_registration){
         if(g.directory_ready===true){

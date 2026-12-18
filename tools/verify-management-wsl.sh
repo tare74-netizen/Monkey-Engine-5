@@ -7,7 +7,18 @@ export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"
 export PS5_PAYLOAD_SDK="${PS5_PAYLOAD_SDK:-/opt/ps5-payload-sdk}"
 export CC_x86_64_unknown_freebsd="${CC_x86_64_unknown_freebsd:-$PS5_PAYLOAD_SDK/bin/prospero-clang}"
 export AR_x86_64_unknown_freebsd="${AR_x86_64_unknown_freebsd:-$PS5_PAYLOAD_SDK/bin/prospero-ar}"
+# Stop before a build if the backing filesystem can no longer persist data.
 mkdir -p target
+python3 - <<'PYTHON'
+import os, tempfile
+try:
+    with tempfile.TemporaryFile(dir="target") as f:
+        f.write(b"management verification")
+        f.flush()
+        os.fsync(f.fileno())
+except OSError as error:
+    raise SystemExit(f"Storage check failed. Verify the WSL disk before retrying. {error}")
+PYTHON
 run=$(mktemp -d "$PWD/target/management-check.XXXXXXXX")
 printf 'Check logs: %s\n' "$run"
 phase=revision

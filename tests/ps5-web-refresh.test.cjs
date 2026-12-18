@@ -196,6 +196,12 @@ const fetch=async(url,options)=>{
         assert.deepEqual(JSON.parse(options.body),{title_id:'PPSA12345',installation_generation:20,confirm:'cancel-launch-only'});
         followUp={...followUp,pending:false,phase:'Cancelled'};data={follow_up:followUp};break;
     }
+    case 'mount-folder':
+        assert.deepEqual(JSON.parse(options.body),{title_id:'PPSA12345',generation:3,source_key:'/data/sample/PPSA12345',confirm:'mount-read-only'});
+        data={folder_view:{ticket:'fixture',title_id:'PPSA12345',confirmed:true,target:'/private/folder-view-v1'}};break;
+    case 'unmount-folder':
+        assert.deepEqual(JSON.parse(options.body),{ticket:'fixture',confirm:'unmount-read-only'});
+        data={folder_view:null};break;
     case 'register-folder':{
         if(exportFollow){
             assert.equal(reader,null);
@@ -447,6 +453,11 @@ async function test(){
     local={available:true,generation:3,items:[{source:'local',source_key:'/data/sample/PPSA12345',title_id:'PPSA12345',
         name:'Sample',format:'Folder',directory_ready:true}]};
     await evalPage('refreshLibrary()');evalPage("selectSource(localItems[0])");
+    evalPage('caps.folder_mount=true;renderLibrary()');
+    await findButton(details,'Mount folder read-only').onclick();
+    assert.match(details.textContent,/Read-only folder mounted/);
+    assert(!findButton(details,'Register folder on Home'));
+    await findButton(details,'Unmount folder').onclick();
     const register=findButton(details,'Register folder on Home');assert(register);
     await register.onclick();assert.match(details.textContent,/confirms installed presence/);
     const combined=findButton(details,'Register and launch');

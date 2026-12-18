@@ -139,3 +139,46 @@ int monkey_ps5_vfs_families(void)
     }
     return mask;
 }
+
+/* Ordinary SDK nullfs operations, limited by the caller to a newly created
+ * private directory. No overlay on system paths or replacement mounts. */
+#include <sys/uio.h>
+#define MM_FOLDER_FLAGS (MNT_RDONLY | MNT_NOSUID | MNT_NOEXEC)
+
+int monkey_folder_identity(const char *source, const char *point, unsigned char *id)
+{
+    struct statfs s;
+    if (!source || !point || !id || sizeof(s.f_fsid) != 8) return -EINVAL;
+    if (statfs(point, &s)) return -errno;
+    if (!memchr(s.f_mntonname, 0, sizeof(s.f_mntonname))) return -EIO;
+    if (strcmp(s.f_mntonname, point)) return 0;
+    if (!memchr(s.f_fstypename, 0, sizeof(s.f_fstypename)) ||
+        !memchr(s.f_mntfromname, 0, sizeof(s.f_mntfromname)) ||
+        strcmp(s.f_fstypename, "nullfs") || strcmp(s.f_mntfromname, source))
+        return -EBUSY;
+    memcpy(id, &s.f_fsid, 8);
+    return (s.f_flags & MM_FOLDER_FLAGS) == MM_FOLDER_FLAGS ? 1 : 2;
+}
+
+int monkey_folder_mount(const char *source, const char *point)
+{
+    unsigned char id[8];
+    if (monkey_folder_identity(source, point, id) != 0) return -EBUSY;
+    if (strlen(source) >= sizeof(((struct statfs *)0)->f_mntfromname) ||
+        strlen(point) >= sizeof(((struct statfs *)0)->f_mntonname)) return -ENAMETOOLONG;
+    const char *args[] = {"fstype", "nullfs", "fspath", point, "target", source};
+    struct iovec vec[6];
+    for (unsigned i = 0; i < 6; ++i) {
+        vec[i].iov_base = (void *)args[i];
+        vec[i].iov_len = strlen(args[i]) + 1;
+    }
+    return nmount(vec, 6, MM_FOLDER_FLAGS) == 0 ? 0 : -errno;
+}
+
+int monkey_folder_unmount(const char *source, const char *point, const unsigned char *expected)
+{
+    unsigned char id[8];
+    if (!expected || monkey_folder_identity(source, point, id) <= 0 ||
+        memcmp(expected, id, sizeof(id))) return -EBUSY;
+    return unmount(point, 0) == 0 ? 0 : -errno;
+}

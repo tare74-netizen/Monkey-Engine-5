@@ -112,3 +112,22 @@ filesystem family alone proves neither permission nor compatibility with
 the application launcher. Directory overlays require an existing tree.
 The optional Linux FUSE adapter exercises the engine through normal file
 operations on a host. It cannot grant a console title access to that mount.
+
+### Private PS5 folder view
+
+In Banana Drive select a validated extracted local title and choose **Mount
+folder read-only**. A completed full export can also be selected after a
+rescan and closing its reader. This requests a single SDK nullfs mount at
+`/data/monkey-management-v1/folder-view-v1` with read-only, nosuid and
+noexec flags. Support and permissions depend on the console. The service
+requires a fresh empty mountpoint, checks statfs source, type, flags and
+filesystem identity, then reads title metadata and a boot sample from the
+mounted path. No system directory is overlaid.
+
+**Unmount folder** requires idle state and a matching session ticket.
+The service rechecks the filesystem identity before ordinary unmount and
+removes only the original empty mountpoint. Busy or changed mounts are
+never forcibly removed. After abnormal process exit, an existing mountpoint
+blocks new requests. Inspect the console state before retrying. Keep the
+source present throughout. The view is for read-only file access and is
+separate from Home registration and direct streaming of packed titles.

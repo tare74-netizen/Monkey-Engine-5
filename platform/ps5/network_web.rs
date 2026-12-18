@@ -5,6 +5,8 @@
 //! Native registration and runtime overlays are not emulated here.
 #[path="title_copy.rs"]
 mod title_copy;
+#[path="folder_mount.rs"]
+mod folder_mount;
 use super::NativeApplication;
 use monkey_engine_core::{controller::Controller,home_lifecycle::HomeService,
     offline_archive::ArchiveSession,platform::ActivityProvider,
@@ -193,6 +195,7 @@ impl ArchiveView{
 }
 
 pub struct NetworkWeb{
+    folder:Option<folder_mount::Mount>,
     export:Option<title_copy::Export>,
     copy:Option<PackageCopy>,
     settings:PathBuf,profiles:PathBuf,catalogue:Option<Value>,progress:Value,
@@ -214,9 +217,10 @@ pub struct NetworkWeb{
     archive_view_id:u64,
 }
 impl NetworkWeb{
+    pub(super) fn folder_active(&self)->bool{self.folder.is_some()}
     pub fn new(private_root:&Path)->io::Result<Self>{
         if !std::fs::symlink_metadata(private_root)?.is_dir(){return Err(invalid("private web root"));}
-        Ok(Self{export:None,copy:None,recovery_generation:None,manual_recovery:false,recovery_paused:false,
+        Ok(Self{folder:None,export:None,copy:None,recovery_generation:None,manual_recovery:false,recovery_paused:false,
             recovery:json!({"state":"idle"}),runtime_events:Default::default(),started:Instant::now(),next_probe:None,
             settings:private_root.to_path_buf(),profiles:private_root.join("title-profiles"),
             catalogue:None,progress:json!({"active":false,"phase":"idle"}),log_state:"ready",local_roots:Vec::new(),allowed_local_roots:Vec::new(),local_catalogue:None,local_generation:0,package_snapshot:None,stop_requested:false,archive_view:None,archive_view_id:0})
@@ -580,9 +584,9 @@ impl NetworkWeb{
                     let s=controller.status();let r=app.status();
                     Ok(json!({"environment":"Independent Monkey Engine application","product":"Monkey Mount 5.x.x.x",
                         "product_version":monkey_engine_core::product_version(),
-                        "management_stop_available":app.can_stop_management()&&!self.stop_requested,
+                        "management_stop_available":!self.folder_active()&&app.can_stop_management()&&!self.stop_requested,
                         "management_stop_requested":self.stop_requested,
-                        "standard_actions_available":app.standard_actions_available(controller),
+                        "standard_actions_available":!self.folder_active()&&app.standard_actions_available(controller),
                         "install_recovery_ready":app.install_recovery_ready(),
                         "follow_up":app.follow_up_status(),
                         "installation":r.installation.as_ref().map(|job|json!({"generation":job.generation,"title_id":job.title.as_str(),
@@ -665,7 +669,8 @@ impl NetworkWeb{
                     Ok(observed_candidates(network.unwrap_or(&Value::Null),local.unwrap_or(&Value::Null),
                         crate::native_observe::installation_evidence))
                 },
-                "capabilities"=>Ok(json!({"settings":true,"browse":true,"test":true,"profile":true,
+                "capabilities"=>Ok(json!({"folder_mount":cfg!(target_os="freebsd"),
+                    "folder_view":self.folder.as_ref().map(|m|m.status()),"settings":true,"browse":true,"test":true,"profile":true,
                     "cache_maintenance":true,"stage_metadata":true,"read_map_maintenance":true,"archive_catalogue_view":true,"rebuild_cache":true,"local_rebuild_cache":controller.title_cache_usage().is_some(),"reader_recovery":true,"reader_installed_launch":true,"title_export":title_copy::slot(&self.settings,&self.local_roots).is_some(),"package_copy":self.inbox().is_some(),"title_preparation":true,"title_reader":true,"reader_directory":true,"reader_sample":true,"socket_sample":true,"dual_reader":true,"adaptive_network":controller.current_settings().local_writes_allowed&&controller.title_cache_usage().is_some(),"direct_reader":true,"native_mount":app.archive_home_available(),"mounted_workflow":app.archive_home_available(),"export_workflow":app.install_recovery_ready()&&crate::native_actions::title_dir_available(),
                     "home_diagnostics":true,"installed_candidate_observation":true,"management_log":true,"management_stop":true,"standard_install_request":true,"directory_registration":crate::native_actions::title_dir_available(),"standard_launch_request":true,"follow_installation":true,"native_install":false,"native_repair":false,
                     "native_home":app.status().home.state!=monkey_engine_core::home_lifecycle::State::Unavailable,"native_playgo":false,"native_notifications":false,"runtime_log":true})),
@@ -676,6 +681,9 @@ impl NetworkWeb{
         if method!="POST"{return Err(invalid("invalid network method"));}
         let data:Value=serde_json::from_slice(body).map_err(io::Error::other)?;
         let obj=data.as_object().ok_or_else(||invalid("network request object"))?;
+        if self.folder_active()&&!matches!(op,"unmount-folder"|"home-status"){
+            return Err(invalid("unmount the folder view first"));
+        }
         if op=="cancel-follow-up"{
             let generation=data["installation_generation"].as_u64().ok_or_else(||invalid("installation generation"))?;
             let id=data["title_id"].as_str().ok_or_else(||invalid("title ID"))?;
@@ -1163,12 +1171,24 @@ impl NetworkWeb{
                 let rebuild=match data.get("force"){None=>false,Some(v)=>v.as_bool().ok_or_else(||invalid("force flag"))?};
                 app.network_stage_metadata(controller,generation,ordinal,maps,rebuild)
             },
-            "register-folder"=>{
+            "unmount-folder"=>{
+                let current=self.folder.as_ref().ok_or_else(||invalid("no active folder view"))?;
+                if obj.len()!=2||data["confirm"]!="unmount-read-only"||data["ticket"]!=current.ticket(){
+                    return Err(invalid("refresh folder view before unmount"));
+                }
+                app.tick(controller)?;
+                if !app.standard_actions_available(controller){return Err(invalid("unmount requires idle"));}
+                folder_mount::Mount::detach(&mut self.folder)?;
+                Ok(json!({"folder_view":null}))
+            },
+            "mount-folder"|"register-folder"=>{
                 let generation=data["generation"].as_u64().ok_or_else(||invalid("local generation"))?;
                 let key=data["source_key"].as_str().ok_or_else(||invalid("folder source"))?;
                 let id=data["title_id"].as_str().filter(|id|valid_id(id)).ok_or_else(||invalid("title ID"))?;
                 let follow=data["confirm"]=="register-folder-and-launch";
-                if obj.len()!=4||(!follow&&data["confirm"].as_str()!=Some("register-local-folder")){return Err(invalid("confirm folder registration"));}
+                let mount=op=="mount-folder";
+                let valid=if mount{data["confirm"]=="mount-read-only"}else{follow||data["confirm"]=="register-local-folder"};
+                if obj.len()!=4||!valid{return Err(invalid("confirm selected folder action"));}
                 let catalogue=self.local_catalogue.as_ref().filter(|c|c["generation"].as_u64()==Some(generation))
                     .ok_or_else(||invalid("refresh local catalogue"))?;
                 let row=catalogue["items"].as_array().and_then(|items|items.iter().find(|r|r["format"]=="Folder"&&
@@ -1176,6 +1196,12 @@ impl NetworkWeb{
                     .ok_or_else(||invalid("select an extracted local title directory"))?;
                 let folder=Path::new(row["source_key"].as_str().ok_or_else(||invalid("source key"))?);
                 if !self.local_roots.iter().any(|root|folder.starts_with(root)){return Err(invalid("folder outside configured roots"));}
+                if mount{
+                    app.tick(controller)?;
+                    if self.stop_requested||!app.standard_actions_available(controller){return Err(invalid("folder mount requires idle"));}
+                    let view=folder_mount::Mount::attach(&mut self.folder,&self.settings,folder,id)?;
+                    return Ok(json!({"folder_view":view}));
+                }
                 let job=app.register_title_dir(controller,folder,monkey_engine_core::home_lifecycle::ApplicationId::new(id)?)?;
                 let confirmed=app.status().installation.is_some_and(|s|s.generation==job&&s.settled&&s.evidence==InstallationEvidence::NotInstallingPresent);
                 app.follow_installation(job,follow);
