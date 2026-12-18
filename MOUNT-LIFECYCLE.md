@@ -165,3 +165,22 @@ Only a confirmed read-only view of that title counts as success. If mounting
 fails, use the exported folder in Banana Drive to retry without copying again.
 Unmount leaves the copy in place. This workflow does not stream on demand,
 install packages, register Home or launch an application.
+
+## Console verification checklist
+
+Run `CARGO_BUILD_JOBS=3 bash tools/verify-management-wsl.sh` and retain
+the revision and summary. Host FUSE and SDK link success do not establish
+console behavior. Use a disposable test title with a known ID.
+
+1. With empty plugin storage, confirm the six slots are listed and loading
+   is disabled. Check Home files and record the filesystem observations.
+2. On an extracted folder, verify a read-only mount and ordinary unmount.
+   Confirm the original folder is intact. This view cannot execute a title.
+3. For an installed application, request launch once. Record acceptance,
+   observed start and observed exit separately. An interrupted status poll
+   should recover without another launch. A different launch generation
+   must not count as a start for this request.
+4. For a packed title, check VFS and confirm the title and generation.
+   The remaining integration is an authorized consumer that actually serves
+   the launched application's file requests and confirms attachment and
+   release. Neither plugin inventory nor full export proves direct playback.

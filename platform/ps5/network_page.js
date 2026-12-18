@@ -304,6 +304,7 @@ async function launchInstalledCopy(){
             confirm:'close-reader-and-launch-installed-copy'});
         if(!reply.accepted||reply.reader_open!==false||reply.title_id!==id||!Number.isSafeInteger(reply.launch_generation))
             throw Error('Installed launch not confirmed');
+        if(!followUp?.pending)followUp=null;
         launchJob={title_id:id,generation:reply.launch_generation,outcome:'Accepted'};
         updateMounted(null);render();paintSelectedHome();result(reply);
         message('Installed copy requested · '+id+' · Waiting for PS5 start confirmation.');
@@ -801,11 +802,15 @@ function paintWorkflow(){
         Blocked:'Launch skipped. Check system status before launching manually.',
         Absent:'Installation ended without the title. Launch skipped.',
         Submitted:'Launch submitted. Check system status.',Unconfirmed:'Launch unconfirmed. No automatic retry.'};
-    box.hidden=!job;
+    const direct=launchJob&&!linked&&!job?.pending&&(!job||
+        (Number.isSafeInteger(job.launch_generation)&&launchJob.generation>job.launch_generation));
+    const launchStatus=launchJob?.disconnected?'Launch status unavailable. Retrying.':
+        launchLabels[launchJob?.outcome]||'Launch status unknown';
+    box.hidden=!job&&!direct;
     cancel.hidden=!job?.pending;
     cancel.disabled=!job?.pending;
-    $('home-workflow-status').textContent=job?job.title_id+' · '+(job.disconnected?'Connection lost. Launch may still proceed.':
-        linked?(launchLabels[launchJob.outcome]||'Launch status unknown'):(text[job.phase]||'Check system status')):'';
+    $('home-workflow-status').textContent=direct?launchJob.title_id+' · '+launchStatus:job?job.title_id+' · '+(job.disconnected?'Connection lost. Launch may still proceed.':
+        linked?launchStatus:(text[job.phase]||'Check system status')):'';
 }
 async function pollWorkflow(){
     const job=followUp;
@@ -850,7 +855,8 @@ function addWorkflow(out,g,id,folder){
     action.className+=' standard-workflow';out.append(action);
 }
 const launchLabels={Accepted:'Launch accepted, waiting for start',Uncertain:'Launch outcome unknown',
-        Started:'Start observed',Finished:'Application exited',Rejected:'Launch rejected'};
+        Started:'Start observed',Finished:'Application exited',Rejected:'Launch rejected',
+        Lost:'Launch tracking changed. Check system status before retrying.'};
 function activeLaunch(job){
     return job&&['Accepted','Started','Uncertain'].includes(job.outcome);
 }
@@ -867,8 +873,9 @@ async function pollLaunch(){
     const next=state.external_launch;
     if(next?.title_id!==job.title_id||!Number.isSafeInteger(next.generation)||
         (job.generation!==undefined&&next.generation!==job.generation)){
-        launchJob={title_id:job.title_id,outcome:'Lost'};
+        launchJob={title_id:job.title_id,generation:job.generation,outcome:'Lost'};
     }else launchJob=next;
+    standardActionsAvailable=state.standard_actions_available===true;
     paintSelectedHome();
 }
 function addPackageCopy(out,g){
@@ -1102,6 +1109,7 @@ function launchSelectedTitle(g,id){
         homeEvidence.delete(id);standardActionsAvailable=false;paintSelectedHome();
         const reply=await submitStandard('launch',{title_id:id,source:g.source,generation,confirm:'launch-installed-title'});
         if(reply.accepted!==true)throw Error('Launch acceptance unconfirmed');
+        if(!followUp?.pending)followUp=null;
         launchJob={title_id:id,generation:reply.launch_generation,outcome:'Accepted'};
         paintSelectedHome();result(reply);
         message('Launch submitted. Waiting for the PS5 to report a start.');

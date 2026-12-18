@@ -491,6 +491,8 @@ async function test(){
     externalLaunch={title_id:'PPSA12345',generation:21,outcome:'Accepted'};
     await evalPage('pollWorkflow()');
     assert.match(get('home-workflow-status').textContent,/waiting for start/);
+    unreachable=true;await evalPage('pollLaunch()');unreachable=false;
+    assert.match(get('home-workflow-status').textContent,/unavailable.*Retrying/);
     externalLaunch={...externalLaunch,outcome:'Started'};await evalPage('pollLaunch()');
     assert.match(get('home-workflow-status').textContent,/Start observed/);
     externalLaunch={...externalLaunch,outcome:'Finished'};await evalPage('pollLaunch()');
@@ -661,6 +663,13 @@ async function test(){
     await findButton(details,'Open and check Home files').onclick();
     await get('launch-installed-copy').onclick();
     assert.equal(reader,null);
+    assert.equal(evalPage('launchJob.generation'),22);
+    evalPage('paintSelectedHome()');
+    assert.equal(get('home-workflow').hidden,false);
+    assert.match(get('home-workflow-status').textContent,/waiting for start/);
+    externalLaunch={...externalLaunch,generation:23,outcome:'Started'};
+    await evalPage('pollLaunch()');
+    assert.match(get('home-workflow-status').textContent,/tracking changed/);
     assert.equal(evalPage('launchJob.generation'),22);
     assert.match(get('bn-operation-feedback').textContent,/Tracking the installed copy/);
     externalLaunch=null;
