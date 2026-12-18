@@ -921,6 +921,20 @@ impl<P: ActivityProvider, S: HomeService>
         self.runtime.mount_archive_home(controller,generation,&title)?;
         Ok(serde_json::json!({"mounted_title":self.mounted_title_status()}))
     }
+    /// One explicit action against the already prepared generation. Do not
+    /// replay an attachment or infer that OS presence identifies this reader.
+    pub fn mount_and_launch(&mut self,c:&mut Controller<'_>,generation:u64,id:&str)->io::Result<serde_json::Value>{
+        if self.mounted_identity.as_ref().is_none_or(|m|m.title_id!=id)||
+            self.runtime.status().preview_generation!=generation||
+            self.runtime.archive_attachment_status().is_some()||self.mounted_run.is_some(){
+            return Err(io::Error::other("select the current unattached reader"));
+        }
+        self.request_mounted_home(c,generation)?;
+        // A missing or ambiguous observation after registration leaves the
+        // attachment held. A later launch must be explicitly requested.
+        self.launch_mounted_home(c,generation)
+    }
+
     pub fn launch_mounted_home(&mut self,controller:&mut Controller<'_>,generation:u64)->io::Result<serde_json::Value>{
         if !self.archive_home_available(){return Err(io::Error::new(io::ErrorKind::Unsupported,"native archive attachment service unavailable"));}
         let active=self.mounted_identity.as_ref().ok_or_else(||io::Error::other("title reader not open"))?;
@@ -933,7 +947,7 @@ impl<P: ActivityProvider, S: HomeService>
         if self.mounted_run.is_some(){return Err(io::Error::other("previous mounted session still held"));}
         let launch_generation=self.runtime.launch_archive_home(controller,generation)?;
         self.mounted_run=Some(MountedRun::new(generation,launch_generation));
-        Ok(serde_json::json!({"accepted":true,"launch_generation":launch_generation,"state":"launch-requested",
+        Ok(serde_json::json!({"accepted":true,"title_id":title.as_str(),"started_verified":false,"launch_generation":launch_generation,"state":"launch-requested",
             "mounted_title":self.mounted_title_status()}))
     }
 
@@ -972,9 +986,15 @@ impl<P: ActivityProvider, S: HomeService>
         let Some(run)=self.mounted_run.as_ref() else{return Ok(());};
         let status=self.runtime.status();
         let reader=run.reader;
-        if reader!=status.preview_generation||!status.preview_open||run.launch!=status.home.generation||
-            self.runtime.archive_attachment_status().is_none_or(|a|a.binding.reader_generation!=reader||
-                status.home.application.as_ref()!=Some(&a.binding.application)){
+        let attachment=self.runtime.archive_attachment_status().filter(|a|
+            reader==status.preview_generation&&status.preview_open&&a.binding.reader_generation==reader&&
+            self.mounted_identity.as_ref().is_some_and(|m|m.title_id==a.binding.application.as_str()))
+            .ok_or_else(||io::Error::other("mounted reader changed"))?;
+        // Detach can release Home tracking before the provider confirms absence.
+        // Leave the reader held for explicit reconciliation without polling a
+        // retired Home generation or resubmitting the detach.
+        if run.release==Release::RetryRequired{return Ok(());}
+        if run.launch!=status.home.generation||status.home.application.as_ref()!=Some(&attachment.binding.application){
             return Err(io::Error::other("mounted session changed"));
         }
         let activity=c.native_activity();

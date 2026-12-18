@@ -514,7 +514,7 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
     let _fixture=NATIVE_FIXTURE.lock().unwrap();
     // Simulate an existing registration. A detach must leave it untouched.
     #[derive(Default)]
-    struct ObservedHome(Option<Attachment>);
+    struct ObservedHome(Option<Attachment>,usize);
     impl HomeService for ObservedHome{
         fn available(&self)->bool{true}
         fn is_registered(&mut self,id:&ApplicationId)->io::Result<bool>{Ok(id.as_str()=="PPSA12345")}
@@ -530,7 +530,12 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
         }
         fn attach_archive(&mut self,b:&Attachment)->io::Result<()>{self.0=Some(b.clone());Ok(())}
         fn detach_archive(&mut self,b:&Attachment)->io::Result<()>{
-            assert_eq!(self.0.as_ref(),Some(b));self.0=None;Ok(())
+            assert_eq!(self.0.as_ref(),Some(b));
+            self.1+=1;
+            if self.1==2{return Err(io::Error::other("provider still attached"));}
+            self.0=None;
+            if self.1==3{return Err(io::Error::other("lost detach reply"));}
+            Ok(())
         }
     }
     struct Idle;
@@ -595,6 +600,7 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
     fs::write(source.join("sce_sys/param.json"),br#"{"titleId":"PPSA12345"}"#).unwrap();
     prepare["generation"]=json!(9999);
     assert_eq!(web.dispatch(&mut app,&mut c,&maps,"POST",endpoint,prepare.to_string().as_bytes()).unwrap().0,409);
+    app.enable_install_recovery(&mut c,dir.0.join("install-test")).unwrap();
     let opened=app.open_local_reader(&mut c,1,&index,&maps,true).unwrap();
     assert_eq!(opened["mounted_title"]["map_reused"],true);
     assert_eq!(opened["mounted_title"]["learning_owner"],"local");
@@ -621,7 +627,14 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
     assert_eq!(post("export-next",&token(&job)).0,409);
     assert_eq!(post("export-cancel",&token(&progress)).0,200);
     assert!(!dir.0.join("title-export.partial").exists());
-    let mut job=post("title-export",&start_export).1;
+    let workflow=json!({"reader_generation":generation,"confirm":"export-register-and-launch"}).to_string();
+    for state in [1,-1]{
+        INSTALL_EVIDENCE.store(state,Ordering::Relaxed);
+        assert_eq!(post("title-export",&workflow).0,409);
+        assert!(!dir.0.join("title-export.partial").exists());
+    }
+    INSTALL_EVIDENCE.store(0,Ordering::Relaxed);
+    let mut job=post("title-export",&workflow).1;
     for _ in 0..100{
         let (code,next)=post("export-next",&token(&job));
         assert_eq!(code,200,"{next}");
@@ -825,8 +838,20 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
     let start=fixture::BLOCK-2;
     assert_eq!(app.read_mounted_title_file(&mut c,generation,"a/b.bin",start as u64,4,false).unwrap(),original[start..start+4]);
     INSTALL_EVIDENCE.store(1,Ordering::Relaxed);
-    app.request_mounted_home(&mut c,generation).unwrap();
-    app.launch_mounted_home(&mut c,generation).unwrap();
+    let run=|gen:u64,id:&str|json!({"reader_generation":gen,"title_id":id,
+        "confirm":"mount-and-launch-prepared"}).to_string();
+    let route="/api/banana-network/mount-and-launch";
+    for (gen,id) in [(generation+1,"PPSA12345"),(generation,"PPSA54321")]{
+        assert_eq!(web.dispatch(&mut app,&mut c,&maps,"POST",route,run(gen,id).as_bytes()).unwrap().0,409);
+        assert!(app.mounted_title_status().unwrap()["attachment_state"].is_null());
+    }
+    let body_run=run(generation,"PPSA12345");
+    let (code,reply)=web.dispatch(&mut app,&mut c,&maps,"POST",route,body_run.as_bytes()).unwrap();
+    assert_eq!(code,200,"{reply}");
+    assert_eq!(reply["accepted"],true);
+    assert_eq!(reply["started_verified"],false);
+    assert_eq!(reply["launch_generation"],reply["mounted_title"]["mounted_run"]["launch_generation"]);
+    assert_eq!(web.dispatch(&mut app,&mut c,&maps,"POST",route,body_run.as_bytes()).unwrap().0,409);
     assert!(app.launch_mounted_home(&mut c,generation).is_err());
     for (pid,state,seq) in [(0,"LaunchRequested",0),(9002,"LaunchRequested",0),
         (9001,"Active",1),(-1,"Active",1),(-2,"Suspended",2),(9002,"Suspended",2),(9001,"Active",3)]{
@@ -839,7 +864,14 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
     }
     FOREGROUND.store(0,Ordering::Relaxed);
     app.poll_lifecycle(&mut c);
+    assert!(app.poll_mounted_run(&mut c).is_err());
+    let held=app.mounted_title_status().unwrap();
+    assert_eq!(held["mounted_run"]["release"],"RetryRequired");
+    assert_eq!(held["attachment_state"],"Uncertain");
     app.poll_mounted_run(&mut c).unwrap();
+    assert!(app.mounted_title_status().is_some(),"must not replay detach automatically");
+    assert!(app.close_mounted_title(&mut c,generation+1).is_err());
+    app.close_mounted_title(&mut c,generation).unwrap();
     INSTALL_EVIDENCE.store(-1,Ordering::Relaxed);
     assert!(app.mounted_title_status().is_none());
     assert!(app.preview_icon(opened["mounted_title"]["home_preview"]["sequence"].as_u64().unwrap()).is_none());

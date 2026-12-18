@@ -478,7 +478,7 @@ impl NetworkWeb{
         use std::{fs,io::Write};
         // Only fixed operation names and outcomes, no addresses, title IDs,
         // paths, server-supplied values, tokens or exception messages.
-        if !matches!(op,"settings"|"browse"|"test"|"profile"|"read-map"|"stage"|"clear-old-cache"|"home-status"|"recover-reader"|"prepare-title"|"check-package"|"reader-open"|"reader-close"|"launch-installed-copy"|"mount-home"|"unmount-home"|"launch-mounted"|"title-profile"|"local-stage"|"local-roots"|"maintenance-pause"|"clear-ram"|"learning-checkpoint"|"assistance-baseline"|"assistance-step"|"management-stop"|"install"|"register-folder"|"cancel-follow-up"|"launch"){return;}
+        if !matches!(op,"settings"|"browse"|"test"|"profile"|"read-map"|"stage"|"clear-old-cache"|"home-status"|"recover-reader"|"prepare-title"|"check-package"|"reader-open"|"reader-close"|"launch-installed-copy"|"mount-home"|"mount-and-launch"|"unmount-home"|"launch-mounted"|"title-profile"|"local-stage"|"local-roots"|"maintenance-pause"|"clear-ram"|"learning-checkpoint"|"assistance-baseline"|"assistance-step"|"management-stop"|"install"|"register-folder"|"cancel-follow-up"|"launch"){return;}
         let result=(||->io::Result<&'static str>{
             let path=self.log_path();
             let mut opts=fs::OpenOptions::new();opts.append(true);
@@ -511,7 +511,7 @@ impl NetworkWeb{
         let mut events=Vec::new();
         for line in s.lines().rev().take(128){
             let v:Value=serde_json::from_str(line).map_err(io::Error::other)?;
-            let event=v["event"].as_str().filter(|e|matches!(*e,"settings"|"browse"|"test"|"profile"|"read-map"|"stage"|"clear-old-cache"|"home-status"|"recover-reader"|"prepare-title"|"check-package"|"reader-open"|"reader-close"|"launch-installed-copy"|"mount-home"|"unmount-home"|"launch-mounted"|"title-profile"|"local-stage"|"local-roots"|"maintenance-pause"|"clear-ram"|"learning-checkpoint"|"assistance-baseline"|"assistance-step"|"management-stop"|"install"|"register-folder"|"cancel-follow-up"|"launch"))
+            let event=v["event"].as_str().filter(|e|matches!(*e,"settings"|"browse"|"test"|"profile"|"read-map"|"stage"|"clear-old-cache"|"home-status"|"recover-reader"|"prepare-title"|"check-package"|"reader-open"|"reader-close"|"launch-installed-copy"|"mount-home"|"mount-and-launch"|"unmount-home"|"launch-mounted"|"title-profile"|"local-stage"|"local-roots"|"maintenance-pause"|"clear-ram"|"learning-checkpoint"|"assistance-baseline"|"assistance-step"|"management-stop"|"install"|"register-folder"|"cancel-follow-up"|"launch"))
                 .ok_or_else(||invalid("invalid log entry"))?;
             let ok=v["ok"].as_bool().ok_or_else(||invalid("invalid log entry"))?;
             events.push(json!({"event":event,"ok":ok}));
@@ -533,7 +533,7 @@ impl NetworkWeb{
             let generation=app.network_source_status().map(|_|app.status().preview_generation);
             self.reset_recovery(generation);
         }
-        if method=="POST"&&matches!(op,"test"|"settings"|"browse"|"clear-old-cache"|"recover-reader"|"read-map"|"stage"|"prepare-title"|"check-package"|"reader-open"|"reader-close"|"launch-installed-copy"|"mount-home"|"unmount-home"|"launch-mounted"){
+        if method=="POST"&&matches!(op,"test"|"settings"|"browse"|"clear-old-cache"|"recover-reader"|"read-map"|"stage"|"prepare-title"|"check-package"|"reader-open"|"reader-close"|"launch-installed-copy"|"mount-home"|"mount-and-launch"|"unmount-home"|"launch-mounted"){
             self.runtime_event(op,result.is_ok());
             self.progress=json!({"operation":op,"active":false,"phase":if result.is_ok(){"complete"}else{"failed"}});
         }
@@ -666,7 +666,7 @@ impl NetworkWeb{
                         crate::native_observe::installation_evidence))
                 },
                 "capabilities"=>Ok(json!({"settings":true,"browse":true,"test":true,"profile":true,
-                    "cache_maintenance":true,"stage_metadata":true,"read_map_maintenance":true,"archive_catalogue_view":true,"rebuild_cache":true,"local_rebuild_cache":controller.title_cache_usage().is_some(),"reader_recovery":true,"reader_installed_launch":true,"title_export":title_copy::slot(&self.settings,&self.local_roots).is_some(),"package_copy":self.inbox().is_some(),"title_preparation":true,"title_reader":true,"reader_directory":true,"reader_sample":true,"dual_reader":true,"adaptive_network":controller.current_settings().local_writes_allowed&&controller.title_cache_usage().is_some(),"direct_reader":true,"native_mount":app.archive_home_available(),
+                    "cache_maintenance":true,"stage_metadata":true,"read_map_maintenance":true,"archive_catalogue_view":true,"rebuild_cache":true,"local_rebuild_cache":controller.title_cache_usage().is_some(),"reader_recovery":true,"reader_installed_launch":true,"title_export":title_copy::slot(&self.settings,&self.local_roots).is_some(),"package_copy":self.inbox().is_some(),"title_preparation":true,"title_reader":true,"reader_directory":true,"reader_sample":true,"dual_reader":true,"adaptive_network":controller.current_settings().local_writes_allowed&&controller.title_cache_usage().is_some(),"direct_reader":true,"native_mount":app.archive_home_available(),"mounted_workflow":app.archive_home_available(),"export_workflow":app.install_recovery_ready()&&crate::native_actions::title_dir_available(),
                     "home_diagnostics":true,"installed_candidate_observation":true,"management_log":true,"management_stop":true,"standard_install_request":true,"directory_registration":crate::native_actions::title_dir_available(),"standard_launch_request":true,"follow_installation":true,"native_install":false,"native_repair":false,
                     "native_home":app.status().home.state!=monkey_engine_core::home_lifecycle::State::Unavailable,"native_playgo":false,"native_notifications":false,"runtime_log":true})),
                 "logs"=>self.logs(app.network_catalogue().config().logging),
@@ -684,7 +684,7 @@ impl NetworkWeb{
             return Ok(json!({"follow_up":app.follow_up_status(),"installation_cancelled":false}));
         }
         if app.follow_up_pending()&&matches!(op,"install"|"register-folder"|"launch"|"launch-installed-copy"|
-            "mount-home"|"launch-mounted"|"reader-open"|"title-export"|"package-copy"|"management-stop"){
+            "mount-home"|"mount-and-launch"|"launch-mounted"|"reader-open"|"title-export"|"package-copy"|"management-stop"){
             return Err(invalid("finish or cancel pending launch first"));
         }
         if self.copy.is_some()&&!matches!(op,"package-next"|"package-cancel"){
@@ -696,10 +696,21 @@ impl NetworkWeb{
         match op{
             "title-export"=>{
                 let generation=data["reader_generation"].as_u64().ok_or_else(||invalid("reader generation"))?;
-                if obj.len()!=2||data["confirm"]!="export-full-title"{return Err(invalid("confirm full export"));}
+                let workflow=data["confirm"]=="export-register-and-launch";
+                if obj.len()!=2||(!workflow&&data["confirm"]!="export-full-title"){return Err(invalid("confirm full export"));}
                 let (out,limit)=title_copy::slot(&self.settings,&self.local_roots).ok_or_else(||invalid("empty private export slot required"))?;
                 let report=controller.warm_verified_ram(|c|Ok(app.check_home_reader(c,generation))).map_err(io::Error::other)??;
                 let id=report["title_id"].as_str().ok_or_else(||invalid("missing title"))?;
+                if workflow{
+                    if !app.install_recovery_ready()||!crate::native_actions::title_dir_available(){
+                        return Err(invalid("directory registration and recovery required"));
+                    }
+                    match crate::native_observe::installation_evidence(id)?{
+                        InstallationEvidence::NotInstallingAbsent=>{},
+                        InstallationEvidence::NotInstallingPresent=>return Err(invalid("already installed; use Launch installed copy")),
+                        _=>return Err(invalid("installation state unresolved")),
+                    }
+                }
                 let job=title_copy::Export::start(out,limit,id,generation)?;
                 let response=job.status();
                 self.export=Some(job);Ok(response)
@@ -952,6 +963,14 @@ impl NetworkWeb{
                 if obj.len()!=1{return Err(invalid("unexpected reader check field"));}
                 controller.warm_verified_ram(|c|Ok(app.check_home_reader(c,generation))).map_err(io::Error::other)?
             },
+            "mount-and-launch"=>{
+                let generation=data["reader_generation"].as_u64().ok_or_else(||invalid("reader generation"))?;
+                let id=data["title_id"].as_str().filter(|id|valid_id(id)).ok_or_else(||invalid("title ID"))?;
+                if obj.len()!=3||data["confirm"]!="mount-and-launch-prepared"{
+                    return Err(invalid("confirm attachment and launch"));
+                }
+                app.mount_and_launch(controller,generation,id)
+            }
             "mount-home"=>{
                 let generation=data["reader_generation"].as_u64().ok_or_else(||invalid("reader generation"))?;
                 if obj.len()!=2||data["confirm"].as_str()!=Some("mount-prepared-title"){return Err(invalid("confirm prepared title mount"));}

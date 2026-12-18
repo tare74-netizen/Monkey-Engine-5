@@ -31,6 +31,31 @@ An internal VFS or Unix reader socket alone cannot make archive paths
 available to a separate OS-launched title. Target linking and console
 execution require separate verification.
 
+## Home actions and recovery
+
+**Mount and launch** is available only with an archive attachment provider.
+One request checks the selected title and reader generation, checks Home
+files, attaches the reader, and registers or observes Home. Submission
+requires a fresh installed-title observation, exact attachment and idle
+status. An accepted request remains pending until foreground confirmation.
+The action never exports files or substitutes an installed copy.
+
+If registration or launch cannot be confirmed, inspect the reader status.
+An attached reader can be unmounted explicitly. A lost browser reply triggers
+a status read, never another launch. A failed detach is checked once against
+the provider. Confirmed absence permits cleanup. Uncertain or conflicting
+ownership retains the reader. A failed exit cleanup waits for explicit
+operator retry even if Home tracking has already ended.
+
+## Why a direct mount needs a provider
+
+The RC8 source reference used separate filesystem overlays, an archive
+runtime and launch lifecycle management. The current directory registration
+service takes a real directory. It cannot consume a Monkey VFS socket as a
+directory. The C client serves cooperating applications only. The direct
+action stays hidden on the current PS5 backend. No legacy runtime is bundled
+by this workflow.
+
 ## Optional full local export
 
 An open title reader can produce an ordinary directory for the existing
@@ -56,6 +81,16 @@ To opt in on the management host, use the private management directory
    folder. Review the selection and explicitly choose registration or
    registration with launch. The OS may depend on the directory after
    registration. Keep it in place.
+
+Alternatively choose **Export, register and launch**. This option requires
+directory registration and an available installation journal. The initial
+check rejects an existing installation or unresolved installation status.
+Keep the page connected until registration is submitted. The browser checks
+the returned reader generation and title ID, closes that reader, rescans
+local storage and selects the exact exported path. If any check fails, the
+completed folder remains available for review. After submission the owner
+tracks registration and the cancellable launch countdown without the browser.
+Cancelling the countdown does not undo registration.
 
 Only one empty slot is accepted. Export does not overwrite or remove a
 published folder. The scan limits are 80000 nodes, 64 path components,

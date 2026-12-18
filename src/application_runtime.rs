@@ -682,9 +682,15 @@ impl<S:HomeService> ApplicationRuntime<S,crate::offline_archive::ArchiveSession>
             Presence::Absent=>{},
             Presence::Exact=>{
                 self.attached_idle()?;
-                self.home.detach_archive(&active.binding)?;
-                if self.home.observe_archive_attachment(&active.binding)?!=Presence::Absent{
-                    return Err(io::Error::other("native archive detach not confirmed"));
+                // A failed reply can follow an effective detach. Read back once
+                // without replaying the mutation or trusting an unrelated binding.
+                let request=self.home.detach_archive(&active.binding);
+                match self.home.observe_archive_attachment(&active.binding){
+                    Ok(Presence::Absent)=>{},
+                    Err(e)=>return Err(e),
+                    Ok(Presence::Foreign)=>return Err(io::Error::other("foreign attachment; not removed")),
+                    Ok(Presence::Exact)=>return Err(request.err().unwrap_or_else(||
+                        io::Error::other("native archive detach not confirmed"))),
                 }
             }
             Presence::Foreign=>return Err(io::Error::other("foreign attachment; not removed")),

@@ -47,6 +47,7 @@ let cat={available:true,generation:1,root:'',folders:['A','B'],games:[game(0,'PP
 let local={available:true,generation:1,items:[{source:'local',source_key:'usb/A',name:'A local',title_id:'PPSA12345',format:'Folder'}]};
 let settings={enabled:true,host:'192.168.1.2',port:18766,root:'',scan_depth:5,timeout_sec:10,cache_limit_mib:1024,
     debug:false,logging:true,notifications:true,playgo:true,workers:2,ram_mib:64,prefetch:true,reconnect:true};
+let mountedRequests=0,exportFollow=false,exportRegistrations=0;
 let loseCloseReply=false,closeCalls=0,loseOpenReply=false,reader=null,readerGeneration=0;const readerRequests=[];
 let externalLaunch=null,followUp=null;
 let pausedRecovery=false,installation=null,unreachable=false;
@@ -148,17 +149,24 @@ const fetch=async(url,options)=>{
         externalLaunch={generation:22,title_id:reader.title_id,outcome:'Accepted'};
         reader=null;throw Error('Dropped installed launch reply');
     }
+    case 'mount-and-launch':{
+        assert.deepEqual(JSON.parse(options.body),{reader_generation:reader.reader_generation,title_id:reader.title_id,confirm:'mount-and-launch-prepared'});
+        mountedRequests++;
+        reader={...reader,attachment_state:'Confirmed',native_mount:true,home_state:'LaunchRequested',
+            mounted_run:{launch_generation:45,release:'InUse'}};
+        throw Error('Lost launch response');
+    }
     case 'unmount-home':{
         assert.deepEqual(JSON.parse(options.body),{reader_generation:reader.reader_generation,confirm:'unmount-keep-reader'});
         reader={...reader,attachment_state:null,native_mount:false,home_ready:false,home_state:'Unregistered'};
         throw Error('Lost unmount response');
     }
     case 'title-export':
-        assert.deepEqual(JSON.parse(options.body),{reader_generation:reader.reader_generation,confirm:'export-full-title'});
+        assert.deepEqual(JSON.parse(options.body),{reader_generation:reader.reader_generation,confirm:exportFollow?'export-register-and-launch':'export-full-title'});
         data={scanning:true,step:0,ticket:'one',complete:false};break;
     case 'export-next':
         assert.deepEqual(JSON.parse(options.body),{step:0,ticket:'one'});
-        data={complete:true,source_key:'/out/'+reader.title_id,bytes:1024};
+        data={complete:true,title_id:reader.title_id,reader_generation:reader.reader_generation,source_key:(exportFollow?'/new/':'/out/')+reader.title_id,bytes:1024};
         local.items.push({source:'local',format:'Folder',source_key:data.source_key,title_id:reader.title_id,name:'Exported',directory_ready:true});
         break;
     case 'reader-close':{
@@ -188,6 +196,13 @@ const fetch=async(url,options)=>{
         followUp={...followUp,pending:false,phase:'Cancelled'};data={follow_up:followUp};break;
     }
     case 'register-folder':{
+        if(exportFollow){
+            assert.equal(reader,null);
+            assert.deepEqual(JSON.parse(options.body),{title_id:'PPSA12345',generation:local.generation,source_key:'/new/PPSA12345',confirm:'register-folder-and-launch'});
+            exportRegistrations++;
+            data={accepted:true,installation_generation:34,presence_confirmed:true,follow_up:{title_id:'PPSA12345',installation_generation:34,pending:true,phase:'Installing'}};
+            break;
+        }
         if(JSON.parse(options.body).confirm==='register-folder-and-launch'){
             assert.deepEqual(JSON.parse(options.body),{title_id:'PPSA12345',generation:3,source_key:'/data/sample/PPSA12345',confirm:'register-folder-and-launch'});
             installation={title_id:'PPSA12345',generation:20,settled:true,evidence:'NotInstallingPresent'};
@@ -561,7 +576,15 @@ async function test(){
     await get('detach-title-home').onclick();
     assert.equal(closeCalls,countBeforeDetach);assert(reader.reader_open);
     assert(get('detach-title-home').hidden);assert.match(get('bn-result').textContent,/Unmount confirmed/);
-    evalPage('caps.native_mount=false');
+    evalPage('caps.mounted_workflow=true;updateMounted(mountedTitle)');
+    assert(!get('mount-launch').hidden);
+    await get('mount-launch').onclick();
+    assert.equal(mountedRequests,1);
+    assert.match(get('bn-operation-feedback').textContent,/Tracking mounted session/);
+    assert(get('close-title-reader').disabled);
+    Object.assign(reader,{mounted_run:null,attachment_state:null,native_mount:false,home_state:'Unregistered'});
+    evalPage('caps.native_mount=false');await evalPage('refreshEngine()');
+    assert(get('mount-launch').hidden);
     const beforeClose=closeCalls;loseCloseReply=true;
     await get('close-title-reader').onclick();
     assert.equal(closeCalls,beforeClose+1);assert.equal(listing.hidden,true);assert(get('home-preview').hidden);
@@ -592,6 +615,15 @@ async function test(){
     assert.equal(reader,null);
     assert.match(get('bn-result').textContent,/Local folder ready/);
     assert.equal(evalPage('selection().entry.source_key'),local.items.at(-1).source_key);
+    evalPage('selectSource(localItems[0])');
+    await findButton(details,'Open and check Home files').onclick();
+    exportFollow=true;
+    evalPage('caps.title_export=true;caps.export_workflow=true;updateMounted(mountedTitle)');
+    await get('export-launch').onclick();
+    assert.equal(exportRegistrations,1,get('bn-operation-feedback').textContent);
+    assert.equal(evalPage('followUp.installation_generation'),34);
+    exportFollow=false;
+    await evalPage('refreshEngine()');
     evalPage('selectSource(localItems[0])');
     await findButton(details,'Open and check Home files').onclick();
     await get('launch-installed-copy').onclick();

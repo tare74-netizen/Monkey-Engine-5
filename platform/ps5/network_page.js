@@ -258,6 +258,8 @@ function updateMounted(v){
         (mountedTitle.local_reader_socket?'Local reader socket ready · Generation '+mountedTitle.reader_generation+' · ':'')+nativeText):'';
     $('export-title').hidden=!caps.title_export||!mountedTitle||!!attachment;
     $('export-title').disabled=homeInUse(mountedTitle)||!!mountedTitle?.mounted_run;
+    $('export-launch').hidden=$('export-title').hidden||!caps.export_workflow;
+    $('export-launch').disabled=$('export-title').disabled;
     $('check-home-reader').disabled=!mountedTitle||!!attachment||homeInUse(mountedTitle);
     $('home-file-report').textContent='';
     const copy=$('launch-installed-copy');
@@ -267,6 +269,8 @@ function updateMounted(v){
     $('mount-title-home').hidden=!provider;
     $('mount-title-home').disabled=!provider||!!mountedTitle?.mounted_run||mountedTitle?.home_ready===true||
         attachment==='Uncertain'||(state!=='Unregistered'&&state!=='Registered');
+    $('mount-launch').hidden=!provider||!caps.mounted_workflow||!!attachment;
+    $('mount-launch').disabled=$('mount-title-home').disabled;
     $('launch-mounted-title').hidden=!provider;
     $('launch-mounted-title').disabled=!provider||!!mountedTitle?.mounted_run||mountedTitle?.home_ready!==true;
     const detach=$('detach-title-home');
@@ -309,19 +313,36 @@ async function launchInstalledCopy(){
         throw Error(error.message+(current.preview_open?'':' Reader closed.'));
     }
 }
-async function requestMountedHome(launch){
+async function requestMountedHome(launch,combined=false){
     if(!mountedTitle||!caps.native_mount||mountedTitle.native_provider_available!==true)throw Error('Native archive attachment unavailable');
-    const generation=mountedTitle.reader_generation;
-    if(!confirm(launch?'Request launch of this confirmed mounted title?':'Attach this prepared title and request Home registration if needed?'))return;
+    const generation=mountedTitle.reader_generation,id=mountedTitle.title_id;
+    if(combined&&(!caps.mounted_workflow||mountedTitle.attachment_state||!validTitle(id)))throw Error('Select an unattached title.');
+    const prompt=combined?'Mount '+id+', register it if needed and request launch after confirmation?':
+        launch?'Request launch of this confirmed mounted title?':'Attach this prepared title and request Home registration if needed?';
+    if(!confirm(prompt)){message('Cancelled.');$('bn-progress-title').textContent='Cancelled';return false;}
     try{
-        const v=await req(launch?'launch-mounted':'mount-home',{reader_generation:generation,
-            confirm:launch?'launch-mounted-title':'mount-prepared-title'});
-        if(v.mounted_title?.reader_generation!==generation)throw Error('Reader generation changed');
+        const v=combined?await req('mount-and-launch',{reader_generation:generation,title_id:id,confirm:'mount-and-launch-prepared'}):
+            await req(launch?'launch-mounted':'mount-home',{reader_generation:generation,
+                confirm:launch?'launch-mounted-title':'mount-prepared-title'});
+        if(v.mounted_title?.reader_generation!==generation||v.mounted_title.title_id!==id)throw Error('Reader identity changed');
+        if(launch&&(!v.accepted||v.title_id!==id||!Number.isSafeInteger(v.launch_generation)||
+            v.mounted_title.mounted_run?.launch_generation!==v.launch_generation))throw Error('Check launch status.');
         updateMounted(v.mounted_title);render();result(v);
+        if(launch){
+            message('Launch submitted · '+id+' · Waiting for foreground confirmation.');
+            $('bn-progress-title').textContent='Launch submitted';return false;
+        }
     }catch(error){
         // A service error can leave the native attachment uncertain. Fetch
         // actual state before allowing another request, never invent success.
-        try{const current=await req('engine-status');updateMounted(current.mounted_title);render();}
+        try{
+            const current=await req('engine-status');
+            updateMounted(current.mounted_title);render();
+            if(launch&&mountedTitle?.reader_generation===generation&&mountedTitle.title_id===id&&mountedTitle.mounted_run){
+                message('Tracking mounted session · '+id+' · '+mountedTitle.home_state);
+                $('bn-progress-title').textContent='Tracking launch';return false;
+            }
+        }
         catch{if(mountedTitle){updateMounted({...mountedTitle,attachment_state:'Uncertain',native_mount:false,home_ready:false});render();}}
         throw error;
     }
@@ -597,10 +618,15 @@ $('bn-clear-old-cache').onclick=()=>run(async()=>{
 });
 $('bn-logs').onclick=()=>run(async()=>result(await req('logs')));
 $('detach-title-home').onclick=()=>run(detachTitleHome);
-$('export-title').onclick=()=>run(async()=>{
+$('export-title').onclick=()=>run(()=>exportTitle(false));
+$('export-launch').onclick=()=>run(()=>exportTitle(true));
+async function exportTitle(follow){
     const active=mountedTitle;
     if(!active||active.attachment_state||homeInUse(active)||!caps.title_export)throw Error('Refresh the reader first.');
-    if(!confirm('Write a full uncompressed copy of '+active.title_id+' to the private local folder and close the reader on success? Registration and launch are separate actions.')){
+    if(follow&&!caps.export_workflow)throw Error('Registration workflow unavailable.');
+    const intent=follow?'Then register the exported folder and launch after PS5 confirmation. Keep this page open until registration is submitted.':
+        'Registration and launch are separate actions.';
+    if(!confirm('Write a full uncompressed copy of '+active.title_id+' to the private local folder and close the reader on success? '+intent)){
         message('Export cancelled.');$('bn-progress-title').textContent='Cancelled';$('bn-progress').value=0;return false;
     }
     const cancel=$('cancel-title-export');
@@ -608,7 +634,7 @@ $('export-title').onclick=()=>run(async()=>{
     cancel.hidden=false;cancel.onclick=()=>{cancelled=true;};
     const token=()=>({ticket:job.ticket,step:job.step});
     try{
-        job=await req('title-export',{reader_generation:active.reader_generation,confirm:'export-full-title'});
+        job=await req('title-export',{reader_generation:active.reader_generation,confirm:follow?'export-register-and-launch':'export-full-title'});
         while(!job.complete){
             if(cancelled){
                 await req('export-cancel',token());
@@ -619,6 +645,9 @@ $('export-title').onclick=()=>run(async()=>{
             message(job.scanning?'Checking title size…':job.bytes+' / '+job.size+' bytes written');
             job=await req('export-next',token());
         }
+        cancel.hidden=true;
+        if(follow&&(job.title_id!==active.title_id||job.reader_generation!==active.reader_generation||
+            typeof job.source_key!=='string'))throw Error('Export identity changed. Registration skipped.');
         caps.title_export=false;
         if(mountedTitle?.reader_generation!==active.reader_generation)throw Error('Copy complete. Reader changed. Rescan local sources.');
         try{await closeTitleReader();}catch{throw Error('Copy complete. Check the reader status and rescan local sources.');}
@@ -626,9 +655,17 @@ $('export-title').onclick=()=>run(async()=>{
         const folder=localItems.find(x=>x.format==='Folder'&&x.source_key===job.source_key&&x.title_id===active.title_id);
         if(!folder||!selectSource(folder))throw Error('Copy complete. Select the exported folder in the local library.');
         $('format-filter').value='all';$('search').value='';renderLibrary();
+        if(follow){
+            if(!folder.directory_ready||selection()?.entry?.source_key!==job.source_key||!Number.isSafeInteger(localGeneration))
+                throw Error('Copy complete. Folder registration could not be verified.');
+            const reply=await submitStandard('register-folder',{generation:localGeneration,source_key:job.source_key,
+                title_id:active.title_id,confirm:'register-folder-and-launch'});
+            homeEvidence.delete(active.title_id);result(reply);
+            return trackInstallation(active.title_id,reply);
+        }
         result('Local folder ready · '+job.bytes+' bytes. Review the folder and choose registration separately.');
     }finally{cancel.hidden=true;cancel.onclick=null;}
-});
+}
 $('close-title-reader').onclick=()=>run(closeTitleReader);
 $('check-home-reader').onclick=()=>run(checkCurrentReader);
 async function checkCurrentReader(){
@@ -651,6 +688,7 @@ async function checkCurrentReader(){
         throw error;
     }
 }
+$('mount-launch').onclick=()=>run(()=>requestMountedHome(true,true));
 $('mount-title-home').onclick=()=>run(()=>requestMountedHome(false));
 $('launch-installed-copy').onclick=()=>run(launchInstalledCopy);
 $('launch-mounted-title').onclick=()=>run(()=>requestMountedHome(true));
