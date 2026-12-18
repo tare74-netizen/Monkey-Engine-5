@@ -576,6 +576,23 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
     let rows=modules["components"].as_array().unwrap();
     assert!(rows.iter().any(|v|v["name"]=="AMPR"&&v["header"]=="ELF64 x86-64 header found"));
     assert!(rows.iter().any(|v|v["name"]=="PlayGo"&&v["header"]=="not a regular file"));
+    assert_eq!(modules["plugin_storage"]["slots"],6);
+    let plugins=dir.0.join("plugins");
+    std::os::unix::fs::symlink(&components,&plugins).unwrap();
+    let (_,blocked)=web.dispatch(&mut app,&mut c,&maps,"GET","/api/banana-network/plugin-files",b"").unwrap();
+    assert_eq!(blocked["available"],false);
+    fs::remove_file(&plugins).unwrap();
+    fs::create_dir(&plugins).unwrap();
+    fs::set_permissions(&plugins,fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(plugins.join("libSceAmpr.sprx"),b"short").unwrap();
+    let (_,report)=web.dispatch(&mut app,&mut c,&maps,"GET","/api/banana-network/modules",b"").unwrap();
+    assert_eq!(report["plugin_storage"]["status"],"ready");
+    assert_eq!(report["plugin_storage"]["loading_enabled"],false);
+    assert!(report["components"].as_array().unwrap().iter().any(|v|v["name"]=="AMPR"&&
+        v["location"]=="plugins"&&v["header"]=="short header"));
+    let (_,inventory)=web.dispatch(&mut app,&mut c,&maps,"GET","/api/banana-network/plugin-files",b"").unwrap();
+    assert_eq!(inventory["files"][0]["bytes"],5);
+    assert_eq!(fs::read(&ampr).unwrap(),header);
     web.bind_local_roots(vec![source.clone()]).unwrap();
     let (_,catalogue)=web.dispatch(&mut app,&mut c,&maps,"GET","/api/banana-network/library",b"").unwrap();
     let mut prepare=json!({"source":"local","source_key":index,"generation":catalogue["generation"],"confirm":"prepare-title"});

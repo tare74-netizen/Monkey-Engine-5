@@ -1498,6 +1498,18 @@ async function refreshModules(){
     const v=await req('modules');$('module-count').textContent=String(v.components.length)+' listed';
     $('ampr-count').textContent='Unverified';$('inject-count').textContent='Not measured';
     const out=$('module-list');out.replaceChildren();
+    if(v.plugin_storage){
+        const storage=v.plugin_storage,card=document.createElement('div');card.className='panel';
+        card.append(node('h3','SSD plugins · '+storage.slots+' slots'),node('p',storage.directory),
+            node('p','Storage '+storage.status+' · Optional files only. Plugin loading is disabled.'));
+        const inspect=button('Inspect plugin files',()=>run(async()=>{
+            const info=await req('plugin-files');
+            card.querySelector('pre')?.remove();
+            card.append(node('pre',!info.available?'Storage unavailable':!info.files.length?'No plugins installed':
+                info.files.map(f=>f.name+' · '+f.bytes+' bytes · SHA-256 '+f.sha256).join('\n')));
+        }));
+        inspect.disabled=storage.status!=='ready';card.append(inspect);out.append(card);
+    }
     for(const m of v.components){
         const row=document.createElement('div');row.className='panel';row.append(node('h3',m.name),node('p',m.status));
         const {name,status,...evidence}=m;if(Object.keys(evidence).length)row.append(node('pre',JSON.stringify(evidence,null,2)));out.append(row);

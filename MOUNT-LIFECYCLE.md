@@ -18,7 +18,28 @@ samples. A failed detach requires an explicit retry. The owner preserves
 registrations it only observed. The browser displays the session and can
 retry cleanup without driving the lifecycle clock.
 
-The Modules view checks two optional files in private components storage.
+The management process creates `/data/monkey-management-v1/plugins` on
+the internal SSD with mode 0700. The directory can remain empty. Files
+survive restarts and are separate from title caches and export storage.
+The Modules view reserves the following filenames.
+
+| Role | File |
+| --- | --- |
+| Future Monkey VFS runtime | `monkey-vfs.sprx` |
+| AMPR | `libSceAmpr.sprx` |
+| PlayGo | `libScePlayGo.sprx` |
+| App Content | `libSceAppContent.sprx` |
+| Game Update | `libSceGameUpdate.sprx` |
+| Entitlement Access | `libSceNpEntitlementAccess.sprx` |
+
+No placeholder binaries are written. The existing VFS static client is a
+separate build artifact. AMPR and PlayGo retain read-only fallback to
+`components` when their plugin file is absent. A malformed file stays
+visible and never silently falls back. Inspect plugin files computes SHA-256
+on request. Keep the directory stable during inspection. These are storage
+slots only. No plugin loader, launch provider or runtime binaries are included.
+
+The Modules view reports the header for each named slot.
 It reads at most 64 bytes per file to identify an ELF64 little-endian x86-64
 header. Other containers can be unrecognized. PlayGo preference describes
 the requested setting. These checks do not load modules or verify ABI support.

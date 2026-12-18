@@ -15,6 +15,22 @@ use monkey_engine_core::{controller::Controller,home_lifecycle::HomeService,
     application_runtime::InstallationEvidence};
 use serde_json::{json,Value};
 use std::{io,path::{Path,PathBuf},time::Instant};
+const PLUGIN_SLOTS:[(&str,&str);6]=[
+    ("Monkey VFS runtime","monkey-vfs.sprx"),
+    ("AMPR","libSceAmpr.sprx"),
+    ("PlayGo","libScePlayGo.sprx"),
+    ("App Content","libSceAppContent.sprx"),
+    ("Game Update","libSceGameUpdate.sprx"),
+    ("Entitlement Access","libSceNpEntitlementAccess.sprx"),
+];
+fn plugin_storage(path:&Path)->&'static str{
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::symlink_metadata(path){
+        Ok(m) if m.is_dir()&&m.permissions().mode()&0o077==0=>"ready",
+        Err(e) if e.kind()==io::ErrorKind::NotFound=>"missing",
+        _=>"unavailable",
+    }
+}
 // Same private, immutable scan root as component_inventory. No module loading.
 fn component_header(root:&Path,name:&str)->&'static str{
     use std::{fs,io::Read};
@@ -619,21 +635,35 @@ impl NetworkWeb{
                         json!({"name":"Sparse Mirror","status":if controller.sparse_mirror_usage().is_some(){"attached"}else{"not attached"}}),
                         json!({"name":"Server assistance","status":if controller.server_assistance_enabled(){"enabled"}else{"disabled"},"pending":controller.advised_pending()}),
                     ];
-                    for (name,file) in [("AMPR","libSceAmpr.sprx"),("PlayGo","libScePlayGo.sprx")]{
-                        let header=component_header(&self.settings.join("components"),file);
+                    let plugins=self.settings.join("plugins");
+                    let storage=plugin_storage(&plugins);
+                    for (name,file) in PLUGIN_SLOTS{
+                        let primary=match storage{
+                            "ready"=>component_header(&plugins,file),
+                            "missing"=>"missing",
+                            _=>"plugin storage unavailable",
+                        };
+                        let (header,location)=if primary=="missing"&&matches!(name,"AMPR"|"PlayGo"){
+                            let old=component_header(&self.settings.join("components"),file);
+                            (old,if old=="missing"{"plugins"}else{"components"})
+                        }else{(primary,"plugins")};
                         let preference=if name=="PlayGo"{match app.active_network_profile(){
                             Some((_,true))=>" · requested on",Some((_,false))=>" · requested off",None=>"",
                         }}else{""};
-                        components.push(json!({"name":name,"file":file,"header":header,
+                        components.push(json!({"name":name,"file":file,"header":header,"location":location,"loaded":false,
                             "status":format!("{header}{preference} · runtime unverified")}));
                     }
                     for (name,status) in [("FakeLib / Backport","native service unavailable"),("DLC / external runtime","native service unavailable")]{
                         components.push(json!({"name":name,"status":status}));
                     }
-                    Ok(json!({"components":components,"native_module_count":null,"native_ampr_status":null}))
+                    Ok(json!({"components":components,"native_module_count":null,"native_ampr_status":null,
+                        "plugin_storage":{"directory":plugins,"status":storage,"slots":PLUGIN_SLOTS.len(),"loading_enabled":false}}))
                 },
-                "component-files"=>{
-                    let root=self.settings.join("components");
+                "component-files"|"plugin-files"=>{
+                    let root=self.settings.join(if op=="plugin-files"{"plugins"}else{"components"});
+                    if op=="plugin-files"&&plugin_storage(&root)!="ready"{
+                        return Ok(json!({"available":false,"files":[]}));
+                    }
                     match std::fs::symlink_metadata(&root){
                         Ok(m) if m.is_dir()=>{},
                         Ok(_)=>return Err(invalid("private component directory")),

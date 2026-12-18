@@ -241,7 +241,8 @@ const fetch=async(url,options)=>{
     case 'learning-status':data={persistent_network_profile:false,report:{reads:0},
         usage:{frequent:[{block:9,requests:7,likely_next:2}],cache_candidates:[{block:9,local_slow:0,lan_slow:3}]}};break;
     case 'engine-limits':data={memory_bytes:67108864};break;
-    case 'modules':data={components:[{name:'Zstd',status:'Compiled'},{name:'BNP2',status:'Connected'}]};break;
+    case 'plugin-files':data={available:true,files:[]};break;
+    case 'modules':data={plugin_storage:{directory:'/data/monkey-management-v1/plugins',status:'ready',slots:6},components:[{name:'Zstd',status:'Compiled'},{name:'BNP2',status:'Connected'}]};break;
     case 'logs':data={log:'log '+(++logNumber)};break;
     case 'component-files':data={inspection:++inspectNumber};break;
     default:throw Error('Unexpected mocked route '+op);
@@ -309,6 +310,11 @@ async function test(){
     assert.deepEqual(childTexts('bn-folders'),['All advertised sources','B','C']);
     // Modules and repeated component inspections have stable rows.
     await evalPage('refreshModules()');const mod=get('module-list'),modCount=mod.children.length;
+    const plugins=findButton(mod,'Inspect plugin files');
+    assert.match(mod.textContent,/SSD plugins · 6 slots/);
+    await plugins.onclick();await plugins.onclick();
+    assert.equal(plugins.parent.children.filter(c=>c.tag==='pre').length,1);
+    assert.match(plugins.parent.textContent,/No plugins installed/);
     const inspector=findButton(mod,'Inspect component files');
     assert(inspector);
     await inspector.onclick();await inspector.onclick();

@@ -86,6 +86,10 @@ fn cached_controller(root: &Path, idle_ssd: bool) -> io::Result<(Controller<'sta
 
 fn serve(config:Config,root:&Path)->io::Result<()>{
     private_root(root)?;
+    // Empty optional storage is valid. Never overwrite user files or block startup.
+    if let Err(e)=private_root(&root.join("plugins")){
+        eprintln!("Optional plugin storage offline: {e}");
+    }
     let (mut controller, _cache_owner) = match cached_controller(root, config.idle_ssd) {
         Ok((controller, owner)) => (controller, Some(owner)),
         Err(error) => {
