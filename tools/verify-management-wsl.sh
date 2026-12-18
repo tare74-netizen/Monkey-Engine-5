@@ -24,6 +24,7 @@ summary() {
             awk '/^test result:/ {p+=$4; f+=$6; n++} END {if(n) printf "Rust completed suites: %d passed, %d failed\n",p,f}' "$run/tests.log"
         fi
         printf 'Browser: %s\n' "$browser"
+        if [[ -f "$run/fuse.log" ]]; then grep '^FUSE ' "$run/fuse.log"; fi
         if (( code != 0 )); then
             grep -hE 'error(\[|:)|FAILED|panicked at|undefined symbol|Error:|unavailable:' "$run"/*.log 2>/dev/null | tail -6
         else
@@ -41,6 +42,12 @@ phase=rust
 MONKEY_REQUIRE_READER_SOCKET=1 cargo test --locked --no-fail-fast 2>&1 | tee "$run/tests.log"
 phase=native-vfs
 MONKEY_REQUIRE_READER_SOCKET=1 bash tools/check-native-vfs.sh 2>&1 | tee "$run/native-vfs.log"
+phase=fuse
+if command -v pkg-config >/dev/null && pkg-config --exists fuse3; then
+    bash tools/check-fuse-mount.sh 2>&1 | tee "$run/fuse.log"
+else
+    echo 'FUSE mount: SKIP (need pkg-config and libfuse3-dev)' | tee "$run/fuse.log"
+fi
 phase=browser
 if command -v node >/dev/null; then
     browser=failed

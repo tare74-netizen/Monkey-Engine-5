@@ -896,6 +896,7 @@ impl<P: ActivityProvider, S: HomeService>
         self.tick(controller)?;
         self.runtime.check_archive_reader(controller,generation,&title)?;
         Ok(serde_json::json!({"reader_generation":generation,"title_id":title.as_str(),
+            "mount_environment":crate::native_observe::mount_environment(),
             "metadata_matched":true,"boot_sample_read":true,"native_provider_available":self.archive_home_available(),
             "native_mount":false,"launch_requested":false}))
     }

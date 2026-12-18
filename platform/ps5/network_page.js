@@ -687,6 +687,11 @@ async function checkCurrentReader(){
         if(!v.metadata_matched||!v.boot_sample_read)throw Error('Home file check incomplete.');
         report.textContent=v.title_id+' · Title ID matched · eboot.bin sample readable · '+
             (v.native_provider_available?'Native provider available. No mount requested.':'Native archive attachment unavailable.');
+        if(v.mount_environment){
+            const seen=k=>v.mount_environment[k]===true?'yes':v.mount_environment[k]===false?'no':'unknown';
+            report.textContent+=' · FUSE '+seen('fuse')+' · /dev/fuse '+seen('fuse_device')+
+                ' · NFS '+seen('nfs')+' · nullfs '+seen('nullfs')+' · unionfs '+seen('unionfs');
+        }
         result(v);message(report.textContent);
         $('bn-progress-title').textContent='Home files checked';$('bn-progress').value=100;
         return false;

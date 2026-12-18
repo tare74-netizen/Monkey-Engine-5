@@ -100,3 +100,15 @@ or 60 seconds without another step triggers best-effort cleanup of this
 job's staging tree. A leftover `title-export.partial` blocks a new export.
 Inspect it after shutdown before moving anything. The source remains intact.
 A lost final reply can leave a completed copy. Rescan before retrying.
+
+### Console filesystem observations
+
+**Check Home files** checks the reader first, then reports whether the console
+exposes a FUSE character device and whether the SDK filesystem inventory
+lists FUSE, NFS, nullfs or unionfs. Missing access, unknown record layouts
+and unavailable queries return unknown. Only the known flags reach the web UI.
+This check never mounts a filesystem or starts a process. A registered
+filesystem family alone proves neither permission nor compatibility with
+the application launcher. Directory overlays require an existing tree.
+The optional Linux FUSE adapter exercises the engine through normal file
+operations on a host. It cannot grant a console title access to that mount.

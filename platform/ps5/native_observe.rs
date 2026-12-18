@@ -4,6 +4,29 @@ use monkey_engine_core::{application_runtime::InstallationEvidence,guard::Native
 use std::io;
 use monkey_engine_core::{application_runtime::ApplicationRuntime,home_lifecycle::HomeService,platform::{self,RemovalPreparation,USB_SLOTS}};
 
+/// Only console observations count. A host test must never advertise its
+/// own filesystem support as a console capability.
+pub(crate) fn mount_environment()->serde_json::Value{
+    #[cfg(target_os="freebsd")]
+    let (mask,device)={
+        use std::os::unix::fs::FileTypeExt;
+        extern "C" { fn monkey_ps5_vfs_families()->i32; }
+        // SAFETY: no parameters or borrowed memory, only a bounded bitmask.
+        let mask=unsafe{monkey_ps5_vfs_families()};
+        let device=match std::fs::symlink_metadata("/dev/fuse"){
+            Ok(m)=>Some(m.file_type().is_char_device()),
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>Some(false),
+            Err(_)=>None,
+        };
+        (mask,device)
+    };
+    #[cfg(not(target_os="freebsd"))]
+    let (mask,device)=(-1,None::<bool>);
+    let seen=|flag:i32|(0..=15).contains(&mask).then_some(mask&flag!=0);
+    serde_json::json!({"fuse_device":device,"fuse":seen(1),"nfs":seen(2),
+        "nullfs":seen(4),"unionfs":seen(8)})
+}
+
 extern "C" {
     fn monkey_ps5_foreground_app_id() -> i32;
     fn monkey_ps5_foreground_title(app_id:i32,title:*mut u8,size:u32)->i32;

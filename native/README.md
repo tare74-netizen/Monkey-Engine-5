@@ -124,3 +124,20 @@ the named listener or exercise an external C client, an OS mount or a game launc
 Run `bash tools/verify-management-wsl.sh` from the repository root.
 Each run prints a compact summary and saves it beside the logs in
 `target/management-check.*/summary.txt`. A failed run preserves the failing exit code.
+
+### Read-only host mount
+
+On Linux or WSL with libfuse3 development headers, pkg-config, Python 3 and
+fusermount3, run `bash tools/check-fuse-mount.sh`. The WSL verification script
+also runs this check when the headers are available. Look for **FUSE mount: PASS**.
+A skipped mount means the operating system path was not exercised. The test
+uses a synthetic title, checks pagination, loose and packed reads across a block
+boundary, EOF and write rejection, then unmounts. No console is contacted.
+
+To inspect a live reader on the same host, create an empty 0700 directory
+outside the source and private reader trees. Use an absolute path.
+Run `target/monkey-vfs-mount SOCKET GENERATION TITLE_ID DIRECTORY` in the
+foreground. Use `fusermount3 -u DIRECTORY` from another terminal before
+closing the reader. The mount is owner-only, read-only and noexec. It holds
+the single reader connection. There is no automatic reconnect or generation
+switch. This host utility is not part of the console executable.

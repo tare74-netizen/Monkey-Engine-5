@@ -141,7 +141,7 @@ const fetch=async(url,options)=>{
     case 'check-home-reader':{
         assert.deepEqual(JSON.parse(options.body),{reader_generation:reader.reader_generation});
         data={reader_generation:reader.reader_generation,title_id:reader.title_id,metadata_matched:true,
-            boot_sample_read:true,native_provider_available:false,native_mount:false,launch_requested:false};
+            mount_environment:{fuse:null,fuse_device:false,unionfs:true},boot_sample_read:true,native_provider_available:false,native_mount:false,launch_requested:false};
         break;
     }
     case 'launch-installed-copy':{
@@ -607,6 +607,7 @@ async function test(){
     assert.equal(get('launch-installed-copy').hidden,false);
     await get('check-home-reader').onclick();
     assert.match(get('home-file-report').textContent,/Title ID matched.*sample readable.*attachment unavailable/);
+    assert.match(get('home-file-report').textContent,/FUSE unknown.*dev.fuse no.*unionfs yes/);
     assert(reader);
     assert.match(get('reader-delivery').textContent,/Waiting for VFS client/);
     evalPage("showReaderDelivery({...mountedTitle,reader_delivery:{connected:true,reads:2,bytes:'9007199254740993'}})");

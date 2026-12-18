@@ -117,3 +117,25 @@ int monkey_ps5_usb_mount_identity(unsigned int slot, unsigned char *id, unsigned
     memcpy(source, info.f_mntfromname, src_len);
     return 1;
 }
+
+/* Only report known filesystem families. Never export raw records, paths or
+ * addresses. A missing query or a different record layout means unknown. */
+extern int sysctlbyname(const char *, void *, size_t *, const void *, size_t)
+    __attribute__((weak));
+int monkey_ps5_vfs_families(void)
+{
+    struct xvfsconf rows[128];
+    size_t bytes = sizeof(rows);
+    if (!sysctlbyname || sysctlbyname("vfs.conflist", rows, &bytes, NULL, 0) != 0 ||
+        !bytes || bytes > sizeof(rows) || bytes % sizeof(rows[0])) return -1;
+    int mask = 0;
+    for (size_t i = 0; i < bytes / sizeof(rows[0]); ++i) {
+        const char *name = rows[i].vfc_name;
+        if (!memchr(name, 0, sizeof(rows[i].vfc_name)) || !*name) return -1;
+        if (!strcmp(name, "fusefs") || !strcmp(name, "fuse")) mask |= 1;
+        if (!strcmp(name, "nfs") || !strcmp(name, "nfs4")) mask |= 2;
+        if (!strcmp(name, "nullfs")) mask |= 4;
+        if (!strcmp(name, "unionfs")) mask |= 8;
+    }
+    return mask;
+}
