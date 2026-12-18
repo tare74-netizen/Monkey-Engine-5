@@ -1,0 +1,60 @@
+# Monkey VFS native client
+
+This optional Unix static library lets a cooperating C or C++ application
+read a prepared title through the management process. It uses the existing
+Monkey Engine socket protocol and title map. No export directory, second
+decoder or package installation is required.
+
+## Linux and WSL
+
+Build with `cargo build --locked --release --example monkey_vfs_client`.
+Include `native/monkey_vfs.h` and link the application objects followed by
+`target/release/examples/libmonkey_vfs_client.a -ldl -lpthread -lm`.
+The host archive targets the host architecture and runtime.
+
+Before starting management, create an owner-only directory named
+`reader-v1` under the private management root. Both directories must be
+canonical and have mode 0700. The application creates `reader-v1/title.sock`.
+If the socket already exists, startup leaves that endpoint untouched.
+Open a title reader and use its current generation and title ID. Run the
+client on the same host, outside the thread polling management requests.
+One session owns the connection. For an inherited connected Unix stream,
+pass its descriptor to `mmv_connect_fd` and close the original after the call.
+Use a fresh stream after connection failure.
+
+```c
+#include "monkey_vfs.h"
+
+int read_sample(const char *socket_path, uint64_t generation, const char *title,
+                const char *relative_path, uint64_t offset, unsigned char buf[4096]) {
+    mmv_session *s = mmv_connect(socket_path, generation, title);
+    if (!s) return MMV_IO;
+    uint64_t file;
+    int result = mmv_open(s, relative_path, &file);
+    if (result == 0) {
+        result = mmv_pread(s, file, offset, buf, 4096);
+        mmv_close(s, file);
+    }
+    mmv_disconnect(s);
+    return result;
+}
+```
+
+Keep a session for repeated reads. Up to 256 file handles share the
+connection. Reads use explicit offsets and return at most 1 MiB per call.
+A connection has a 10-second idle timeout under normal operation. If the
+consumer needs a longer pause, issue a root stat every five seconds while
+idle. Stop all callers before disconnect. Never reuse a disconnected
+session or redirect an old handle to a new title.
+
+## Checks
+
+Run `bash tools/check-native-vfs.sh` for a separate C process connected to
+the Rust owner over a Unix socket pair. The test reads a synthetic title
+across a raw/ZSTD block boundary and interleaves another file. Set
+`MONKEY_REQUIRE_READER_SOCKET=1` for a named socket instead. This mode is
+included in `bash tools/verify-management-wsl.sh`.
+
+This API requires consumer integration. It does not publish an operating
+system mount, intercept file calls or change PS5 Home registration. A host
+test cannot verify console compatibility.

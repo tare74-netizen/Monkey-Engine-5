@@ -22,3 +22,8 @@ serde_json = "=1.0.154"
 
 # Non-cryptographic accidental-corruption check for ordinary local raw blocks.
 crc32fast = "1"
+
+[[example]]
+name = "monkey_vfs_client"
+path = "native/client.rs"
+crate-type = ["staticlib"]

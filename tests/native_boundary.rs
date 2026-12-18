@@ -658,6 +658,35 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
     assert!(ReaderSocket::configured(&dir.0).is_err());
     fs::set_permissions(&private,fs::Permissions::from_mode(0o700)).unwrap();
     use application_owner::reader_socket::Peer;
+    if let Some(binary)=std::env::var_os("MONKEY_VFS_SMOKE"){
+        use std::{os::fd::OwnedFd,process::{Command,Stdio},time::{Instant,Duration}};
+        let mut command=Command::new(binary);
+        command.arg(generation.to_string());
+        let mut slot=None;
+        let mut listener=None;
+        if std::env::var_os("MONKEY_REQUIRE_READER_SOCKET").is_some(){
+            listener=Some(ReaderSocket::configured(&dir.0).unwrap().unwrap());
+            command.arg(private.join("title.sock"));
+        }else{
+            let (client,server)=UnixStream::pair().unwrap();
+            slot=Some(Peer::new(server,generation).unwrap());
+            command.stdin(Stdio::from(OwnedFd::from(client)));
+        }
+        let mut child=command.spawn().unwrap();
+        drop(command);
+        let started=Instant::now();
+        loop{
+            if let Some(status)=child.try_wait().unwrap(){assert!(status.success());break;}
+            if started.elapsed()>Duration::from_secs(30){
+                let _=child.kill();let _=child.wait();panic!("C reader timed out");
+            }
+            let progress=match listener.as_mut(){
+                Some(s)=>s.poll(&mut app,&mut c),
+                None=>Peer::poll(&mut slot,&mut app,&mut c),
+            }.unwrap();
+            if !progress{std::thread::sleep(Duration::from_millis(1));}
+        }
+    }
     let endpoint_path=private.join("title.sock");
     let mut socket=None;
     let mut pair=None;

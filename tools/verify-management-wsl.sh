@@ -11,6 +11,7 @@ run=$(mktemp -d "$PWD/target/management-check.XXXXXXXX")
 printf 'Check logs: %s\n' "$run"
 git rev-parse HEAD | tee "$run/revision.txt"
 MONKEY_REQUIRE_READER_SOCKET=1 cargo test --locked --no-fail-fast 2>&1 | tee "$run/tests.log"
+MONKEY_REQUIRE_READER_SOCKET=1 bash tools/check-native-vfs.sh 2>&1 | tee "$run/native-vfs.log"
 if command -v node >/dev/null; then
     node --check platform/ps5/network_page.js
     for test_file in tests/*.cjs; do

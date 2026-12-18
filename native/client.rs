@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Optional consumer library. See monkey_vfs.h for the FFI ownership contract.
+#![cfg(unix)]
+#![deny(unsafe_op_in_unsafe_fn)]
+use monkey_engine_core::{application_data::MAX_READ, monkey_vfs::{SocketTitle,MonkeyVfs,Node}};
+use std::{collections::BTreeMap,ffi::{c_char,CStr},io::{self,ErrorKind},os::{fd::BorrowedFd,unix::net::UnixStream},
+    panic::{catch_unwind,AssertUnwindSafe},path::Path,ptr,sync::{Mutex,atomic::{AtomicU64,Ordering}}};
+
+struct Client{view:SocketTitle,files:BTreeMap<u64,(String,u64)>}
+type Session=Mutex<Client>;
+static NEXT:AtomicU64=AtomicU64::new(1);
+
+#[repr(C)]
+struct Entry{bytes:u64,directory:u32,name:[u8;1024]}
+
+fn run(f:impl FnOnce()->io::Result<i32>)->i32{
+    match catch_unwind(AssertUnwindSafe(f)){
+        Ok(Ok(n))=>n,
+        Ok(Err(e))=>match e.kind(){
+            ErrorKind::InvalidInput=>-1,ErrorKind::NotFound=>-2,
+            ErrorKind::NotConnected|ErrorKind::UnexpectedEof|ErrorKind::BrokenPipe|
+            ErrorKind::ConnectionReset|ErrorKind::TimedOut|ErrorKind::WouldBlock=>-3,
+            ErrorKind::IsADirectory=>-4,_=>-5,
+        },
+        Err(_)=>-5,
+    }
+}
+fn invalid()->io::Error{ErrorKind::InvalidInput.into()}
+// All pointer accesses below rely on the caller's lifetime and size guarantees
+// in monkey_vfs.h. No borrowed C strings or output buffers are retained.
+unsafe fn string(p:*const c_char)->io::Result<String>{
+    if p.is_null(){return Err(invalid());}
+    let bytes=unsafe{CStr::from_ptr(p)}.to_bytes();
+    if bytes.len()>4096{return Err(invalid());}
+    Ok(std::str::from_utf8(bytes).map_err(|_|invalid())?.to_owned())
+}
+unsafe fn session<'a>(s:*const Session)->io::Result<std::sync::MutexGuard<'a,Client>>{
+    unsafe{s.as_ref()}.ok_or_else(invalid)?.lock().map_err(|_|io::Error::other("client interrupted"))
+}
+fn start(mut view:SocketTitle)->io::Result<*mut Session>{
+    view.check_home()?;
+    Ok(Box::into_raw(Box::new(Mutex::new(Client{view,files:BTreeMap::new()}))))
+}
+#[no_mangle]
+unsafe extern "C" fn mmv_connect(socket:*const c_char,generation:u64,id:*const c_char)->*mut Session{
+    catch_unwind(||{
+        let path=unsafe{string(socket)}?;
+        start(SocketTitle::connect(Path::new(&path),generation,&unsafe{string(id)}?)?)
+    }).ok().and_then(Result::ok).unwrap_or(ptr::null_mut())
+}
+#[no_mangle]
+unsafe extern "C" fn mmv_connect_fd(fd:i32,generation:u64,id:*const c_char)->*mut Session{
+    if fd<0{return ptr::null_mut();}
+    catch_unwind(||{
+        let stream=UnixStream::from(unsafe{BorrowedFd::borrow_raw(fd)}.try_clone_to_owned()?);
+        start(SocketTitle::from_stream(stream,generation,&unsafe{string(id)}?)?)
+    }).ok().and_then(Result::ok).unwrap_or(ptr::null_mut())
+}
+#[no_mangle]
+unsafe extern "C" fn mmv_disconnect(s:*mut Session){
+    if !s.is_null(){drop(unsafe{Box::from_raw(s)});}
+}
+fn entry(name:&str,node:Node)->io::Result<Entry>{
+    if name.len()>=1024{return Err(invalid());}
+    let (bytes,directory)=match node{Node::Directory=>(0,1),Node::File{length}=>(length,0)};
+    let mut e=Entry{bytes,directory,name:[0;1024]};
+    e.name[..name.len()].copy_from_slice(name.as_bytes());Ok(e)
+}
+#[no_mangle]
+unsafe extern "C" fn mmv_stat(s:*const Session,path:*const c_char,out:*mut Entry)->i32{
+    run(||{
+        if out.is_null(){return Err(invalid());}
+        let node=unsafe{session(s)}?.view.lookup(&unsafe{string(path)}?)?;
+        unsafe{out.write(entry("",node)?)};Ok(0)
+    })
+}
+#[no_mangle]
+unsafe extern "C" fn mmv_list(s:*const Session,path:*const c_char,after:*const c_char,out:*mut Entry)->i32{
+    run(||{
+        if out.is_null(){return Err(invalid());}
+        let after=if after.is_null(){None}else{Some(unsafe{string(after)}?)};
+        let page=unsafe{session(s)}?.view.page(&unsafe{string(path)}?,after.as_deref())?;
+        if page.len()>32{return Err(invalid());}
+        let rows=page.iter().map(|e|entry(&e.name,e.node)).collect::<io::Result<Vec<_>>>()?;
+        for (i,row) in rows.into_iter().enumerate(){unsafe{out.add(i).write(row)};}
+        Ok(page.len() as i32)
+    })
+}
+#[no_mangle]
+unsafe extern "C" fn mmv_open(s:*const Session,path:*const c_char,out:*mut u64)->i32{
+    run(||{
+        if out.is_null(){return Err(invalid());}
+        let mut c=unsafe{session(s)}?;
+        if c.files.len()>=256{return Ok(-6);}
+        let path=unsafe{string(path)}?;
+        let Node::File{length}=c.view.lookup(&path)? else{return Err(ErrorKind::IsADirectory.into());};
+        let h=NEXT.try_update(Ordering::Relaxed,Ordering::Relaxed,|n|n.checked_add(1)).map_err(|_|invalid())?;
+        c.files.insert(h,(path,length));unsafe{out.write(h)};Ok(0)
+    })
+}
+#[no_mangle]
+unsafe extern "C" fn mmv_pread(s:*const Session,h:u64,offset:u64,out:*mut u8,len:usize)->i32{
+    run(||{
+        if len>MAX_READ||(len!=0&&out.is_null()){return Err(invalid());}
+        let mut lock=unsafe{session(s)}?;
+        let Client{view,files}=&mut *lock;
+        let (path,length)=files.get(&h).ok_or_else(invalid)?;
+        let size=length.saturating_sub(offset).min(len as u64) as usize;
+        if size==0{return Ok(0);}
+        let data=view.range(path,offset,size)?;
+        if data.len()!=size{return Err(ErrorKind::UnexpectedEof.into());}
+        unsafe{ptr::copy_nonoverlapping(data.as_ptr(),out,size)};
+        Ok(size as i32)
+    })
+}
+#[no_mangle]
+unsafe extern "C" fn mmv_close(s:*const Session,h:u64)->i32{
+    run(||{unsafe{session(s)}?.files.remove(&h).ok_or_else(invalid)?;Ok(0)})
+}
