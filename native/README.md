@@ -91,3 +91,23 @@ The live panel only includes operations for fully sent data frames.
 Sampling, explicit Home checks and full local exports temporarily suspend
 local gameplay learning and new assistance offers. A remote server can
 still observe its own network reads.
+
+## Management build checks
+
+Run `bash tools/verify-management-wsl.sh` from the repository root in WSL.
+It defaults to three Cargo build jobs unless CARGO_BUILD_JOBS is set.
+The first check compiles the staged Rust modules and embedded web files
+on the host before the SDK build. Run that check independently with
+`bash tools/probe-platform-link.sh --host --check-management`.
+
+The WSL script requests a second link using the same ABI11 SDK profile.
+For this build alone use
+`bash tools/build-ps5-management.sh --with-vfs-client` with the same SDK,
+CC and AR variables as the management build. The default management-only
+build still works without this flag.
+
+The retained directory contains the management ELF and, if the client
+link succeeds, the target static archive, header, link-only client ELF
+and client.sha256. The client probe references all eight functions without
+opening a reader. Do not deploy the link probe. Linking does not test
+console execution, socket permissions or native archive attachment.

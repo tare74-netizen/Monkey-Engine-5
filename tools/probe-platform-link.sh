@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Link-only PS5 SDK experiment. No installation, signing or deployment.
+# Host management preflight: bash tools/probe-platform-link.sh --host --check-management
 # Host control: bash tools/probe-platform-link.sh --host
 # Target: bash tools/probe-platform-link.sh [--sdk-std-probe] [--abi11] [--probe-panic-abort] [--rust-native-libs] [--runtime-smoke] [--system-smoke] [--ps5-observe] [--application-io] [-- linker flags...]
 # Optional runtime smoke extends codec coverage; target still link-only.
@@ -16,6 +17,8 @@ system_smoke=0
 ps5_observe=0
 application_io=0
 management_app=0
+check_management=0
+client_link=0
 while (( $# )); do
     case "$1" in
         --host) mode=host; shift ;;
@@ -26,6 +29,8 @@ while (( $# )); do
         --ps5-observe) ps5_observe=1; system_smoke=1; runtime_smoke=1; shift ;;
         --application-io) application_io=1; system_smoke=1; runtime_smoke=1; shift ;;
         --management-app) management_app=1; shift ;;
+        --check-management) check_management=1; shift ;;
+        --vfs-client-link) client_link=1; shift ;;
         --probe-panic-abort) probe_abort=1; shift ;;
         --rust-native-libs) use_native=1; shift ;;
         --) shift; break ;;
@@ -33,7 +38,22 @@ while (( $# )); do
     esac
 done
 extra=("$@")
-if (( management_app )) && { [[ "$mode" != target ]] || (( ! sdk_std || ! abi11 || ! ps5_observe || ! application_io )); }; then
+if (( check_management )); then
+    if [[ "$mode" != host ]] || (( sdk_std || abi11 || management_app || ps5_observe || application_io || ${#extra[@]} )); then
+        echo 'Use --host --check-management alone.' >&2
+        exit 2
+    fi
+    management_app=1
+    system_smoke=1
+    runtime_smoke=1
+    ps5_observe=1
+    application_io=1
+    client_link=1
+elif (( client_link && ! management_app )); then
+    echo '--vfs-client-link requires --management-app' >&2
+    exit 2
+fi
+if (( management_app && ! check_management )) && { [[ "$mode" != target ]] || (( ! sdk_std || ! abi11 || ! ps5_observe || ! application_io )); }; then
     echo "--management-app requires target SDK ABI11, native observation and application I/O." >&2
     exit 2
 fi
@@ -48,7 +68,7 @@ if (( abi11 && ! sdk_std )); then
     echo "--abi11 requires --sdk-std-probe" >&2
     exit 2
 fi
-if (( ps5_observe )) && { [[ "$mode" != target ]] || (( ! sdk_std )); }; then
+if (( ps5_observe && ! check_management )) && { [[ "$mode" != target ]] || (( ! sdk_std )); }; then
     echo "--ps5-observe requires --sdk-std-probe in target mode." >&2
     exit 2
 fi
@@ -134,7 +154,7 @@ PY
     echo 'Experimental SDK std profile: native TLS off, panic abort, no default std features'
 fi
 printf '\n=== Build actual portable core (%s) ===\n' "$mode"
-git rev-parse --short HEAD
+if (( ! check_management )); then git rev-parse --short HEAD; fi
 "$cc" --version
 # Keep Cargo in charge of Rust dependency metadata, including custom build-dir
 # configurations. A bare rustc invocation cannot reconstruct Cargo's graph.
@@ -173,12 +193,10 @@ printf 'Probe runtime-smoke feature: %s\n' "$runtime_smoke"
 cargo_features=()
 if (( ps5_observe )); then
     cargo_features=(--features ps5-observe)
-    cp platform/ps5/native_observe.rs "$work/native_observe.rs"
-    cp platform/ps5/native_actions.rs "$work/native_actions.rs"
-    cp platform/ps5/ps5_home_service.rs "$work/ps5_home_service.rs"
-    cp platform/ps5/application_owner.rs "$work/application_owner.rs"
-    cp platform/ps5/reader_socket.rs platform/ps5/network_web.rs platform/ps5/network_http.rs \
-        platform/ps5/network_page.html platform/ps5/network_page.js "$work/"
+    # Stage the whole Rust module tree and embedded web assets. Keeping a
+    # hand-written list here previously broke nested modules on target builds.
+    mkdir -p "$work/owner"
+    cp -R platform/ps5/. "$work/owner/"
 elif (( system_smoke )); then
     cargo_features=(--features system-smoke)
 elif (( runtime_smoke )); then
@@ -195,7 +213,16 @@ if (( application_io )); then
 fi
 if (( management_app )); then
     cargo_features+=(--features management-app)
-    cp platform/ps5/management_entry.rs "$work/management_entry.rs"
+fi
+if (( client_link )); then
+    cp native/client.rs "$work/client.rs"
+    cat >> "$work/Cargo.toml" <<'TOML'
+
+[[example]]
+name = "monkey_vfs_client"
+path = "client.rs"
+crate-type = ["staticlib"]
+TOML
 fi
 printf 'Probe application-io feature: %s\n' "$application_io"
 printf 'Probe system-smoke feature: %s\n' "$system_smoke"
@@ -355,11 +382,14 @@ fn test_system() -> i32 {
 }
 
 #[cfg(feature = "ps5-observe")]
+#[path = "owner/native_observe.rs"]
 mod native_observe;
 #[cfg(feature = "ps5-observe")]
+#[path = "owner/native_actions.rs"]
 mod native_actions;
 #[cfg(feature = "ps5-observe")]
 #[allow(dead_code)]
+#[path = "owner/application_owner.rs"]
 mod application_owner;
 
 #[cfg(feature = "ps5-observe")]
@@ -429,6 +459,7 @@ mod real_data_controller_bench;
 
 mod probe_log;
 #[cfg(feature = "management-app")]
+#[path = "owner/management_entry.rs"]
 mod management_entry;
 #[cfg(feature = "management-app")]
 #[no_mangle]
@@ -562,6 +593,14 @@ if (( management_app )); then
 extern int32_t monkey_management_main_v1(void);
 int main(void) { return monkey_management_main_v1(); }
 C
+fi
+# Exercise the generated crate and path attributes without the target SDK.
+# Keep the generated crate isolated. A shared Cargo cache can hide missing modules.
+if (( check_management )); then
+    cargo check --manifest-path "$work/Cargo.toml" --locked \
+        "${cargo_features[@]}" --lib --example monkey_vfs_client
+    echo "Staged management sources: PASS (host type check only)"
+    exit 0
 fi
 printf '\n=== Rust static library and native dependency report ===\n'
 # Ask Cargo for the actual artifact filename rather than assuming a deps layout.
@@ -720,6 +759,44 @@ if (( sdk_std )); then
     fi
     sha256sum "$work/$artifact" | tee "$work/elf.sha256"
     echo 'SDK std link-only gate: PASS (runtime not executed)'
+fi
+if (( client_link )); then
+    echo "PS5 management link: PASS (runtime not executed)"
+    printf 'Management ELF retained: %s/%s\n' "$work" "$artifact"
+    # Same ABI, target specification and std build as management. Link the
+    # consumer separately, so a client never runs on its own server loop.
+    cargo build --manifest-path "$work/Cargo.toml" --locked --release \
+        "${cargo_target[@]}" --example monkey_vfs_client --message-format=json-render-diagnostics \
+        > "$work/client-artifacts.jsonl"
+    python3 - "$work" <<'PYCLIENT'
+import json, pathlib, shutil, sys
+root = pathlib.Path(sys.argv[1])
+files = set()
+for line in (root / "client-artifacts.jsonl").read_text().splitlines():
+    event = json.loads(line)
+    if event.get("reason") == "compiler-artifact" and event["target"]["name"] == "monkey_vfs_client":
+        files.update(pathlib.Path(f).resolve(strict=True) for f in event["filenames"] if f.endswith(".a"))
+if len(files) != 1:
+    sys.exit("Expected one native VFS client archive")
+shutil.copyfile(files.pop(), root / "libmonkey_vfs_client.a")
+PYCLIENT
+    "$cc" -std=gnu11 -O2 -Wall -Wextra -Werror -I native -c native/client_link.c -o "$work/client_link.o"
+    client_compat=()
+    for obj in "${compat[@]}"; do
+        case "${obj##*/}" in
+            clock_nanosleep_compat.o|freebsd11_fs.o|thread_compat.o|accept4_compat.o) client_compat+=("$obj") ;;
+        esac
+    done
+    "$cc" "$work/client_link.o" "${client_compat[@]}" "$work/libmonkey_vfs_client.a" \
+        "${link_flags[@]}" -lunwind -Wl,--no-undefined -o "$work/vfs-client-link.elf" 2>&1 | tee "$work/client-link.log"
+    readelf -h -l -d "$work/vfs-client-link.elf" > "$work/client-elf.txt"
+    if grep -Eq '^[[:space:]]+TLS[[:space:]]' "$work/client-elf.txt"; then
+        echo 'Unexpected native TLS segment in VFS client.' >&2
+        exit 1
+    fi
+    cp native/monkey_vfs.h "$work/"
+    (cd "$work" && sha256sum libmonkey_vfs_client.a monkey_vfs.h vfs-client-link.elf > client.sha256)
+    echo 'PS5 VFS client link: PASS (separate consumer, runtime not executed)'
 fi
 if [[ "$mode" == host ]]; then
     "$work/$artifact"
