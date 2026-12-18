@@ -28,7 +28,7 @@ int main(int argc, char **argv) {
     uint64_t generation = strtoull(argv[1], NULL, 10);
     mmv_session *s;
     if (argc == 3) {
-        s = mmv_connect(argv[2], generation, "PPSA12345");
+        s = mmv_connect_active(argv[2], "PPSA12345");
     } else {
         assert(!mmv_connect_fd(0, generation + 1, "PPSA12345"));
         assert(!mmv_connect_fd(0, generation, "PPSA54321"));

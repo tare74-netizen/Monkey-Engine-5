@@ -765,6 +765,22 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
     let mut peer=BufReader::new(client);
     peer.get_ref().set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
     {
+        for (request,ok) in [
+            (json!({"op":"bind","title_id":"PPSA54321"}),false),
+            (json!({"op":"bind","title_id":"PPSA12345","path":"a"}),false),
+            (json!({"op":"bind","title_id":"PPSA12345"}),true),
+            (json!({"op":"stat","title_id":"PPSA12345","path":"a"}),false),
+        ]{
+            writeln!(peer.get_mut(),"{request}").unwrap();
+            assert!(poll_reader!());
+            let mut line=String::new();
+            peer.read_line(&mut line).unwrap();
+            let reply:serde_json::Value=serde_json::from_str(&line).unwrap();
+            assert_eq!(reply["ok"],ok);
+            assert_eq!(reply["length"],0);
+            if ok{assert_eq!(reply["result"],json!({"title_id":"PPSA12345","generation":generation}));}
+            else{assert!(reply.get("result").is_none());}
+        }
         let mut exchange=|mut request:serde_json::Value|{
             if request.get("generation").is_none(){request["generation"]=json!(generation);}
             request["title_id"]=json!("PPSA12345");

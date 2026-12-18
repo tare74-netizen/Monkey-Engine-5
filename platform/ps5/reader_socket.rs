@@ -130,6 +130,11 @@ fn dispatch<P:ActivityProvider,S:HomeService>(app:&mut NativeApplication<P,Archi
     let v:Value=serde_json::from_slice(request).map_err(|_|invalid())?;
     let fields=v.as_object().ok_or_else(invalid)?.len();
     let active=app.mounted_identity.as_ref().ok_or_else(invalid)?;
+    if v["op"]=="bind"{
+        if fields!=2||generation==0||generation!=app.status().preview_generation||
+            v["title_id"].as_str()!=Some(active.title_id.as_str()){return Err(invalid());}
+        return Ok((json!({"title_id":active.title_id,"generation":generation}),Vec::new()));
+    }
     if v["generation"].as_u64()!=Some(generation)||v["title_id"].as_str()!=Some(active.title_id.as_str()){
         return Err(invalid());
     }

@@ -9,6 +9,7 @@ _Static_assert(offsetof(mmv_entry, name) == 12, "mmv_entry layout");
 
 #define KEEP(name) static __typeof__(&name) volatile ref_##name = &name
 KEEP(mmv_connect);
+KEEP(mmv_connect_active);
 KEEP(mmv_connect_fd);
 KEEP(mmv_stat);
 KEEP(mmv_list);
@@ -18,7 +19,7 @@ KEEP(mmv_close);
 KEEP(mmv_disconnect);
 
 int main(void) {
-    return !(ref_mmv_connect && ref_mmv_connect_fd && ref_mmv_stat &&
+    return !(ref_mmv_connect && ref_mmv_connect_active && ref_mmv_connect_fd && ref_mmv_stat &&
              ref_mmv_list && ref_mmv_open && ref_mmv_pread &&
              ref_mmv_close && ref_mmv_disconnect);
 }

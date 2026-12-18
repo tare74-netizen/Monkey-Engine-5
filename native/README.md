@@ -141,3 +141,16 @@ foreground. Use `fusermount3 -u DIRECTORY` from another terminal before
 closing the reader. The mount is owner-only, read-only and noexec. It holds
 the single reader connection. There is no automatic reconnect or generation
 switch. This host utility is not part of the console executable.
+
+### Connect at application startup
+
+A cooperating application that knows its own title ID can use
+`mmv_connect_active(socket_path, title_id)` instead of passing a generation
+from the management UI. Open the reader first. The client requests the current
+generation for the exact ID over the private socket, then checks metadata
+and a boot sample over that same connection. No export is performed.
+Every data request still requires that generation. Replacing the reader
+invalidates the connection. Disconnect and explicitly open another session.
+Use the generation-specific API when distinguishing two versions of one title.
+This requires linking the client and making reads through it. It does not
+redirect arbitrary applications or enable Home registration.

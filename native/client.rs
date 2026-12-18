@@ -59,6 +59,36 @@ fn start(socket:UnixStream,generation:u64,id:&str)->io::Result<*mut Session>{
     })?;
     Ok(Box::into_raw(Box::new(Session{client,socket,stop,worker})))
 }
+// A cooperating client knows its own title, but may start after the
+// reader was opened. Negotiate once on the very stream used for data.
+fn active(socket:UnixStream,id:&str)->io::Result<*mut Session>{
+    use std::io::{BufRead,BufReader,Read,Write};
+    if !monkey_engine_core::title_profiles::valid_id(id){return Err(invalid());}
+    let timeout=Some(Duration::from_secs(10));
+    socket.set_read_timeout(timeout)?;
+    socket.set_write_timeout(timeout)?;
+    let mut stream=BufReader::new(socket.try_clone()?);
+    let request=serde_json::json!({"op":"bind","title_id":id});
+    writeln!(stream.get_mut(),"{request}")?;
+    let mut frame=Vec::new();
+    (&mut stream).take(1024).read_until(b'\n',&mut frame)?;
+    if frame.last()!=Some(&b'\n')||!stream.buffer().is_empty(){return Err(invalid());}
+    let reply:serde_json::Value=serde_json::from_slice(&frame).map_err(|_|invalid())?;
+    if reply["ok"]!=true||reply["length"].as_u64()!=Some(0)||reply["result"]["title_id"].as_str()!=Some(id){
+        return Err(invalid());
+    }
+    let generation=reply["result"]["generation"].as_u64().filter(|n|*n!=0).ok_or_else(invalid)?;
+    drop(stream);
+    start(socket,generation,id)
+}
+#[no_mangle]
+unsafe extern "C" fn mmv_connect_active(socket:*const c_char,id:*const c_char)->*mut Session{
+    catch_unwind(||{
+        let path=unsafe{string(socket)}?;
+        let title=unsafe{string(id)}?;
+        active(UnixStream::connect(Path::new(&path))?,&title)
+    }).ok().and_then(Result::ok).unwrap_or(ptr::null_mut())
+}
 #[no_mangle]
 unsafe extern "C" fn mmv_connect(socket:*const c_char,generation:u64,id:*const c_char)->*mut Session{
     catch_unwind(||{

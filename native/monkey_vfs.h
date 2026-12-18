@@ -24,6 +24,9 @@ enum { MMV_INVALID = -1, MMV_MISSING = -2, MMV_DISCONNECTED = -3,
    a periodic root stat until disconnect. Disconnect shuts down the socket
    including any duplicates. Close the original descriptor after handoff. */
 mmv_session *mmv_connect(const char *socket_path, uint64_t generation, const char *title_id);
+/* Select the current generation for this exact title on the same socket.
+   Returns NULL on mismatch. Use mmv_connect when a specific generation is required. */
+mmv_session *mmv_connect_active(const char *socket_path, const char *title_id);
 mmv_session *mmv_connect_fd(int32_t fd, uint64_t generation, const char *title_id);
 
 /* Use only live sessions. Calls serialize internally. Supply writable,
