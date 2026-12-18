@@ -1,0 +1,24 @@
+[package]
+name = "monkey-mount-5"
+default-run = "monkey-mount-5"
+version = "5.0.0-dev"
+edition = "2021"
+rust-version = "1.100"
+license = "GPL-3.0-or-later"
+description = "Monkey Mount 5.x.x.x — independent Monkey Engine archive and application core"
+
+[workspace]
+
+[lib]
+name = "monkey_engine_core"
+path = "src/lib.rs"
+
+[dependencies]
+
+zstd = "0.13"
+lz4_flex = "0.12"
+sha2 = "0.10"
+serde_json = "=1.0.154"
+
+# Non-cryptographic accidental-corruption check for ordinary local raw blocks.
+crc32fast = "1"

@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Optional local adapter for cooperating title readers. No LAN listener.
+//! One client, one generation per connection, one bounded operation per poll.
+use super::NativeApplication;
+use monkey_engine_core::{application_data::MAX_READ,controller::Controller,
+    home_lifecycle::HomeService,offline_archive::ArchiveSession,platform::ActivityProvider,
+    monkey_vfs::{MonkeyVfs,Node}};
+use serde_json::{json,Value};
+use std::{fs,io::{self,Read,Write},os::unix::{fs::{FileTypeExt,MetadataExt,PermissionsExt},
+    net::{UnixListener,UnixStream}},path::{Path,PathBuf},time::{Duration,Instant}};
+
+const MAX_REQUEST:usize=8192;
+const TIMEOUT:Duration=Duration::from_secs(10);
+
+pub struct ReaderSocket{
+    listener:UnixListener,
+    path:PathBuf,
+    identity:(u64,u64),
+    peer:Option<Peer>,
+}
+pub(crate) struct Peer{
+    stream:UnixStream,
+    generation:u64,
+    request:Vec<u8>,
+    reply:Vec<u8>,
+    sent:usize,
+    since:Instant,
+}
+
+fn private(dir:&Path)->io::Result<()>{
+    let m=fs::symlink_metadata(dir)?;
+    if !m.is_dir()||m.permissions().mode()&0o077!=0||dir.canonicalize()?!=dir{
+        return Err(io::Error::other("reader directory must be private and canonical"));
+    }
+    Ok(())
+}
+impl Drop for ReaderSocket{
+    fn drop(&mut self){
+        if let Ok(m)=fs::symlink_metadata(&self.path){
+            if m.file_type().is_socket()&&(m.dev(),m.ino())==self.identity{
+                let _=fs::remove_file(&self.path);
+            }
+        }
+    }
+}
+impl ReaderSocket{
+    pub fn configured(root:&Path)->io::Result<Option<Self>>{
+        let dir=root.join("reader-v1");
+        match fs::symlink_metadata(&dir){
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(None),
+            other=>{other?;}
+        }
+        private(root)?;
+        private(&dir)?;
+        let path=dir.join("title.sock");
+        // Never unlink an existing endpoint, even after an unclean shutdown.
+        let listener=UnixListener::bind(&path)?;
+        let m=fs::symlink_metadata(&path)?;
+        let socket=Self{listener,path,identity:(m.dev(),m.ino()),peer:None};
+        socket.listener.set_nonblocking(true)?;
+        Ok(Some(socket))
+    }
+    pub fn poll<P:ActivityProvider,S:HomeService>(&mut self,app:&mut NativeApplication<P,ArchiveSession,S>,
+        controller:&mut Controller<'_>)->io::Result<bool>{
+        let generation=app.status().preview_generation;
+        if self.peer.is_none(){
+            let (stream,_)=match self.listener.accept(){
+                Ok(pair)=>pair,Err(e) if e.kind()==io::ErrorKind::WouldBlock=>return Ok(false),Err(e)=>return Err(e)
+            };
+            if app.mounted_identity.is_none(){return Ok(false);}
+            self.peer=Some(Peer::new(stream,generation)?);
+        }
+        Peer::poll(&mut self.peer,app,controller)
+    }
+}
+impl Peer{
+    pub(crate) fn new(stream:UnixStream,generation:u64)->io::Result<Self>{
+        stream.set_nonblocking(true)?;
+        Ok(Self{stream,generation,request:Vec::new(),reply:Vec::new(),sent:0,since:Instant::now()})
+    }
+    pub(crate) fn poll<P:ActivityProvider,S:HomeService>(slot:&mut Option<Self>,app:&mut NativeApplication<P,ArchiveSession,S>,
+        controller:&mut Controller<'_>)->io::Result<bool>{
+        let Some(peer)=slot.as_mut() else{return Ok(false);};
+        if peer.generation!=app.status().preview_generation||app.mounted_identity.is_none()||peer.since.elapsed()>=TIMEOUT{
+            *slot=None;return Ok(false);
+        }
+        match peer.step(app,controller){
+            Ok(())=>Ok(true),
+            Err(e) if e.kind()==io::ErrorKind::WouldBlock=>Ok(false),
+            Err(_)=>{*slot=None;Ok(false)}
+        }
+    }
+}
+fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidInput,"invalid reader request")}
+fn node(n:Node)->Value{
+    match n{Node::Directory=>json!({"directory":true}),Node::File{length}=>json!({"directory":false,"bytes":length})}
+}
+fn dispatch<P:ActivityProvider,S:HomeService>(app:&mut NativeApplication<P,ArchiveSession,S>,
+    controller:&mut Controller<'_>,generation:u64,request:&[u8])->io::Result<(Value,Vec<u8>)>{
+    let v:Value=serde_json::from_slice(request).map_err(|_|invalid())?;
+    let fields=v.as_object().ok_or_else(invalid)?.len();
+    let active=app.mounted_identity.as_ref().ok_or_else(invalid)?;
+    if v["generation"].as_u64()!=Some(generation)||v["title_id"].as_str()!=Some(active.title_id.as_str()){
+        return Err(invalid());
+    }
+    let path=v["path"].as_str().ok_or_else(invalid)?;
+    if path.len()>4096||path.contains(['\\','\0'])||
+        (!path.is_empty()&&path.split('/').any(|p|matches!(p,""|"."|".."))){return Err(invalid());}
+    let mut port=app.title_port(controller,generation)?;
+    let mut data=Vec::new();
+    let result=match v["op"].as_str(){
+        Some("stat") if fields==4=>node(port.lookup(path)?),
+        Some("list") if fields==5&&v.get("after").is_some()=>{
+            let after=match &v["after"]{Value::Null=>None,Value::String(s)=>Some(s.as_str()),_=>return Err(invalid())};
+            let entries=port.page(path,after)?.into_iter().map(|e|{
+                let mut n=node(e.node);n["name"]=json!(e.name);n
+            }).collect::<Vec<_>>();
+            json!({"entries":entries})
+        }
+        Some("read") if fields==6=>{
+            let off=v["offset"].as_u64().ok_or_else(invalid)?;
+            let n=v["length"].as_u64().filter(|n|(1..=MAX_READ as u64).contains(n)).ok_or_else(invalid)?;
+            let Node::File{length}=port.lookup(path)? else{return Err(invalid());};
+            let count=n.min(length.saturating_sub(off)) as usize;
+            if count!=0{data=port.range(path,off,count)?;}
+            if data.len()!=count{return Err(io::Error::other("short title read"));}
+            json!({"eof":off.saturating_add(count as u64)>=length})
+        }
+        _=>return Err(invalid()),
+    };
+    Ok((result,data))
+}
+impl Peer{
+    fn step<P:ActivityProvider,S:HomeService>(&mut self,app:&mut NativeApplication<P,ArchiveSession,S>,
+        controller:&mut Controller<'_>)->io::Result<()>{
+        if self.sent==self.reply.len(){
+            let mut buf=[0;MAX_REQUEST];
+            let n=self.stream.read(&mut buf)?;
+            if n==0||self.request.len()+n>MAX_REQUEST{return Err(invalid());}
+            self.request.extend_from_slice(&buf[..n]);
+            let Some(end)=self.request.iter().position(|b|*b==b'\n') else{return Ok(());};
+            if end+1!=self.request.len(){return Err(invalid());}
+            let (header,bytes)=match dispatch(app,controller,self.generation,&self.request){
+                Ok((result,data))=>(json!({"ok":true,"result":result,"length":data.len()}),data),
+                Err(e)=>(json!({"ok":false,"error":format!("{:?}",e.kind()),"length":0}),Vec::new()),
+            };
+            self.request.clear();
+            self.reply=serde_json::to_vec(&header)?;
+            self.reply.push(b'\n');
+            self.reply.extend_from_slice(&bytes);
+            self.sent=0;
+            self.since=Instant::now();
+        }
+        let n=self.stream.write(&self.reply[self.sent..])?;
+        if n==0{return Err(invalid());}
+        self.sent+=n;
+        if self.sent==self.reply.len(){self.since=Instant::now();}
+        Ok(())
+    }
+}

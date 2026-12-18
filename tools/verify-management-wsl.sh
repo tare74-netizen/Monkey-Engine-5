@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Host checks and PS5 management link only. No deployment.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+export PS5_PAYLOAD_SDK="${PS5_PAYLOAD_SDK:-/opt/ps5-payload-sdk}"
+export CC_x86_64_unknown_freebsd="${CC_x86_64_unknown_freebsd:-$PS5_PAYLOAD_SDK/bin/prospero-clang}"
+export AR_x86_64_unknown_freebsd="${AR_x86_64_unknown_freebsd:-$PS5_PAYLOAD_SDK/bin/prospero-ar}"
+mkdir -p target
+run=$(mktemp -d "$PWD/target/management-check.XXXXXXXX")
+printf 'Check logs: %s\n' "$run"
+git rev-parse HEAD | tee "$run/revision.txt"
+MONKEY_REQUIRE_READER_SOCKET=1 cargo test --locked --no-fail-fast 2>&1 | tee "$run/tests.log"
+if command -v node >/dev/null; then
+    node --check platform/ps5/network_page.js
+    for test_file in tests/*.cjs; do
+        node "$test_file" 2>&1 | tee -a "$run/browser.log"
+    done
+else
+    echo 'Node.js missing. Browser tests skipped.' | tee "$run/browser.log"
+fi
+for tool in "$CC_x86_64_unknown_freebsd" "$AR_x86_64_unknown_freebsd"; do
+    if [[ ! -x "$tool" ]]; then
+        printf 'SDK tool unavailable: %s\n' "$tool" >&2
+        exit 2
+    fi
+done
+bash tools/build-ps5-management.sh 2>&1 | tee "$run/link.log"
+build=$(sed -n 's/^Probe artifacts retained: //p' "$run/link.log" | tail -1)
+[[ -n "$build" && -d "$build" ]] || { echo 'Missing link output directory' >&2; exit 1; }
+shopt -s nullglob
+files=("$build"/monkey-mount-*.elf)
+(( ${#files[@]} == 1 )) && [[ -s "${files[0]}" ]] || { echo 'Expected one management ELF' >&2; exit 1; }
+sha256sum "${files[0]}" | tee "$run/management.sha256"
+printf 'PS5 management link passed. Console execution remains unverified.\n'

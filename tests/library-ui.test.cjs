@@ -1,0 +1,114 @@
+// Regression tests of RC8-style title grouping and persistent source selection.
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path');
+const js=fs.readFileSync(path.join(__dirname,'../tools/rc8_host_ui.js'),'utf8');
+const start=js.indexOf('function groupKey(item){'),end=js.indexOf('function artworkSource(group){');
+assert(start>=0&&end>start);
+const helpers=js.slice(start,end);
+const store=new Map();
+const localStorage={getItem:k=>store.get(k)||null,setItem:(k,v)=>store.set(k,v)};
+const make=new Function('localStorage','api', 'let selected=null,observedMode=null;const preferredSources=new Map();'+helpers+
+    ';return {groupLibrary,visibleGroups,chooseFrom,chooseLibrarySource,groupKey,engineProfile,saveEngineProfile,loadSystemProfile,getSelected:()=>selected,reset:()=>{selected=null;preferredSources.clear();engineProfiles.clear()}};');
+const h=make(localStorage);
+const a={id:'a',source:'local_archive',format:'zstd',name:'/ssd/A',title_id:'PPSA12345',title_name:'Sample',location:'ssd'};
+const b={id:'b',source:'local_folder',format:'folder',name:'/usb/B',title_id:'PPSA12345',location:'usb'};
+const c={id:'c',source:'local_package',format:'fpkg',name:'/ssd/C',title_id:'PPSA12345',location:'ssd'};
+const d={id:'d',source:'local_package',format:'pkg',name:'/ssd/D',title_id:'PPSA54321',location:'ssd'};
+const e={id:'e',source:'local_archive',format:'zstd',name:'/ssd/E',location:'ssd'};
+const f={id:'f',source:'local_archive',format:'zstd',name:'/usb/E',location:'usb'};
+const sources=[a,b,c,d,e,f];
+const groups=h.groupLibrary(sources);
+assert.equal(groups.length,4);
+const sample=groups.find(g=>g.title_id==='PPSA12345');
+assert.equal(sample.name,'Sample');
+assert.deepEqual(sample.sources,[a,b,c]);
+assert.equal(h.visibleGroups(sources,'usb','ppsa12345').length,1);
+assert.deepEqual(h.visibleGroups(sources,'usb','ppsa12345')[0].matching,[b]);
+assert.equal(h.visibleGroups(sources,'pkg','').length,2);
+assert.equal(h.visibleGroups(sources,'folder','')[0].matching[0],b);
+h.chooseLibrarySource(b);
+assert.equal(h.getSelected(),b);
+h.reset();
+assert.equal(h.chooseFrom(sample),b);
+assert.equal(h.chooseFrom({...sample,matching:[a]}),a);
+assert.notEqual(h.groupKey(e),h.groupKey(f));
+assert.equal(h.groupLibrary([a,{...b,title_id:'INVALID'}]).length,2);
+const net={...a,id:'net',name:'Games/A/ampr_zstd.index',source:'network_archive',location:'network'};
+assert.equal(h.groupLibrary([...sources,net]).length,4);
+assert.equal(h.groupLibrary([...sources,net]).find(g=>g.title_id==='PPSA12345').sources.length,4);
+assert.deepEqual(h.visibleGroups([...sources,net],'network','ppsa12345')[0].matching,[net]);
+assert(!h.visibleGroups([net],'local','').length);
+const defaults=h.engineProfile(a);
+assert.equal(defaults.automatic,true);
+assert.equal(defaults.local_baseline,false);
+assert.equal(defaults.assistance,false);
+assert.equal(defaults.server_assistance,false);
+h.saveEngineProfile(a,{...defaults,dual_ram:false,assistance:true,local_baseline:true});
+h.reset();
+assert.equal(h.engineProfile(b).dual_ram,false);
+assert.equal(h.engineProfile(c).assistance,true);
+assert.equal(h.engineProfile(a).local_baseline,true);
+assert.equal(h.engineProfile(d).assistance,false);
+async function systemProfiles(){
+    const disk={...defaults,dual_ram:true,learning:false,assistance:true};
+    const calls=[];
+    const h=make(localStorage,async(action,fields)=>{
+        calls.push([action,fields]);
+        return {state:'saved',profile:disk};
+    });
+    h.saveEngineProfile(a,{...defaults,dual_ram:false,assistance:false});
+    assert.equal(await h.loadSystemProfile(b),'saved');
+    assert.equal(h.engineProfile(a).dual_ram,true);
+    assert.equal(h.engineProfile(a).learning,false);
+    assert.equal(h.engineProfile(c).assistance,true);
+    assert.deepEqual(calls,[['title-profile-get',{title_id:'PPSA12345'}]]);
+    assert.equal(await h.loadSystemProfile(e),'unavailable');
+    assert.equal(calls.length,1);
+    console.log('Banana Drive grouping, source filters and persistent engine profiles passed');
+}
+systemProfiles().catch(error=>{console.error(error);process.exitCode=1;});
+
+const guardStart=js.indexOf('function sourceGuardLabel(');
+const guardEnd=js.indexOf('async function refreshStatus(',guardStart);
+assert(guardStart>=0&&guardEnd>guardStart);
+const sourceGuardLabel=new Function(js.slice(guardStart,guardEnd)+';return sourceGuardLabel;')();
+const prepared={preview:'prepared'},free={maintenance_blocked:false},verified={verified:true,blocked:false};
+assert.equal(sourceGuardLabel(prepared,free,verified),'Verified read-session replacement available');
+assert.equal(sourceGuardLabel(prepared,{maintenance_blocked:true},verified),'Paused — maintenance veto');
+assert.equal(sourceGuardLabel(prepared,free,{verified:true,blocked:true}),'Paused — maintenance veto');
+assert.equal(sourceGuardLabel({preview:'closed'},free,verified),'No verified read session');
+assert.equal(sourceGuardLabel(prepared,free,{verified:false,blocked:false}),'No verified read session');
+console.log('SourceGuard status labels passed (ordinary data only)');
+const maintenanceStart=js.indexOf('function maintenanceLabel(');
+assert(maintenanceStart>=0&&maintenanceStart<guardStart);
+const maintenanceLabel=new Function(js.slice(maintenanceStart,guardStart)+';return maintenanceLabel;')();
+assert.equal(maintenanceLabel({maintenance_blocked:false}),'Available (host maintenance)');
+assert.equal(maintenanceLabel({maintenance_blocked:true,manual_pause:true,pressure:true}),'Paused — manual pause, resource pressure');
+assert.equal(maintenanceLabel({maintenance_blocked:true,foreground_busy:true}),'Paused — foreground work');
+assert.equal(maintenanceLabel({maintenance_blocked:true}),'Paused — maintenance veto');
+console.log('Host maintenance labels passed; no native availability inferred');
+const playgoStart=js.indexOf('function playgoPreferenceLabel(');
+const playgoEnd=js.indexOf('function playgoPreferencePanel(',playgoStart);
+assert(playgoStart>=0&&playgoEnd>playgoStart);
+const playgoLabel=new Function(js.slice(playgoStart,playgoEnd)+';return playgoPreferenceLabel;')();
+assert.equal(playgoLabel({enabled:true,storage_available:true,applied:false}),'ON · saved preference · not applied to console');
+assert.equal(playgoLabel({enabled:false,storage_available:false,applied:false}),'OFF · storage unavailable · not applied to console');
+assert.throws(()=>playgoLabel({enabled:true,storage_available:true,applied:true}),/Invalid/);
+console.log('PlayGo preference labels passed; no native application inferred');
+
+
+async function readerRelease(){
+    const a=js.indexOf('async function closeReaderConfirmed(');
+    const b=js.indexOf('async function refreshStatus(',a);
+    assert(a>=0&&b>a);
+    const close=new Function(js.slice(a,b)+';return closeReaderConfirmed;')();
+    const calls=[];
+    await close(async action=>{calls.push(action);return {preview:'closed'};});
+    assert.deepEqual(calls,['archive-close','application-status']);
+    await assert.rejects(close(async()=>({preview:'prepared'})),/not confirmed/);
+    const failed=[];
+    await assert.rejects(close(async action=>{failed.push(action);throw Error('checkpoint failed');}),/checkpoint failed/);
+    assert.deepEqual(failed,['archive-close']);
+    console.log('Shared reader close confirmation passed');
+}
+readerRelease().catch(error=>{console.error(error);process.exitCode=1;});

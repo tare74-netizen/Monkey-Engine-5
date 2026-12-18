@@ -1,0 +1,24 @@
+
+# Build artifacts
+/target/
+*.elf
+*.o
+*.a
+*.log
+
+# Local backups
+*.backup
+*.bak
+
+# Local configuration
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.pyc
+
+# Editors
+.vscode/
+.idea/
