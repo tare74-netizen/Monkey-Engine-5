@@ -265,6 +265,8 @@ function updateMounted(v){
         (mountedTitle.local_reader_socket?'Local reader socket ready · Generation '+mountedTitle.reader_generation+' · ':'')+nativeText):'';
     $('export-title').hidden=!caps.title_export||!mountedTitle||!!attachment;
     $('export-title').disabled=homeInUse(mountedTitle)||!!mountedTitle?.mounted_run;
+    $('export-mount').hidden=$('export-title').hidden||!caps.folder_mount||!!caps.folder_view;
+    $('export-mount').disabled=$('export-title').disabled;
     $('export-launch').hidden=$('export-title').hidden||!caps.export_workflow;
     $('export-launch').disabled=$('export-title').disabled;
     $('check-home-reader').disabled=!mountedTitle||!!attachment||homeInUse(mountedTitle);
@@ -627,11 +629,20 @@ $('bn-logs').onclick=()=>run(async()=>result(await req('logs')));
 $('detach-title-home').onclick=()=>run(detachTitleHome);
 $('export-title').onclick=()=>run(()=>exportTitle(false));
 $('export-launch').onclick=()=>run(()=>exportTitle(true));
-async function exportTitle(follow){
+$('export-mount').onclick=()=>run(()=>exportTitle(false,true));
+async function exportTitle(follow,mount=false){
     const active=mountedTitle;
     if(!active||active.attachment_state||homeInUse(active)||!caps.title_export)throw Error('Refresh the reader first.');
     if(follow&&!caps.export_workflow)throw Error('Registration workflow unavailable.');
-    const intent=follow?'Then register the exported folder and launch after PS5 confirmation. Keep this page open until registration is submitted.':
+    if(mount){
+        if(follow||!caps.folder_mount||caps.folder_view)throw Error('Refresh the folder mount status first.');
+        const check=await req('check-home-reader',{reader_generation:active.reader_generation});
+        if(check.reader_generation!==active.reader_generation||check.title_id!==active.title_id||
+            !check.metadata_matched||!check.boot_sample_read||mountedTitle?.reader_generation!==active.reader_generation)
+            throw Error('Reader changed or incomplete. Export skipped.');
+        if(check.mount_environment?.nullfs===false)throw Error('Console reports no nullfs support. Export skipped.');
+    }
+    const intent=mount?'Then request a private read-only folder mount. Keep this page open. The copy remains after unmount or mount failure. No Home registration or launch.':follow?'Then register the exported folder and launch after PS5 confirmation. Keep this page open until registration is submitted.':
         'Registration and launch are separate actions.';
     if(!confirm('Write a full uncompressed copy of '+active.title_id+' to the private local folder and close the reader on success? '+intent)){
         message('Export cancelled.');$('bn-progress-title').textContent='Cancelled';$('bn-progress').value=0;return false;
@@ -653,8 +664,8 @@ async function exportTitle(follow){
             job=await req('export-next',token());
         }
         cancel.hidden=true;
-        if(follow&&(job.title_id!==active.title_id||job.reader_generation!==active.reader_generation||
-            typeof job.source_key!=='string'))throw Error('Export identity changed. Registration skipped.');
+        if((follow||mount)&&(job.title_id!==active.title_id||job.reader_generation!==active.reader_generation||
+            typeof job.source_key!=='string'))throw Error('Export identity changed. Follow-up skipped.');
         caps.title_export=false;
         if(mountedTitle?.reader_generation!==active.reader_generation)throw Error('Copy complete. Reader changed. Rescan local sources.');
         try{await closeTitleReader();}catch{throw Error('Copy complete. Check the reader status and rescan local sources.');}
@@ -662,9 +673,21 @@ async function exportTitle(follow){
         const folder=localItems.find(x=>x.format==='Folder'&&x.source_key===job.source_key&&x.title_id===active.title_id);
         if(!folder||!selectSource(folder))throw Error('Copy complete. Select the exported folder in the local library.');
         $('format-filter').value='all';$('search').value='';renderLibrary();
-        if(follow){
+        if(follow||mount){
             if(!folder.directory_ready||selection()?.entry?.source_key!==job.source_key||!Number.isSafeInteger(localGeneration))
-                throw Error('Copy complete. Folder registration could not be verified.');
+                throw Error('Copy complete. Exported folder could not be verified.');
+            if(mount){
+                try{
+                    await changeFolderView('mount-folder',{generation:localGeneration,source_key:job.source_key,
+                        title_id:active.title_id,confirm:'mount-read-only'});
+                }catch(e){throw Error('Local copy retained. Check folder mount status before retrying. '+e.message);}
+                const view=caps.folder_view;
+                if(!view?.confirmed||view.read_only!==true||view.title_id!==active.title_id)
+                    throw Error('Local copy retained. Read-only mount unconfirmed.');
+                message('Local copy mounted read-only · '+view.target);
+                $('bn-progress-title').textContent='Folder mounted';$('bn-progress').value=100;
+                return false;
+            }
             const reply=await submitStandard('register-folder',{generation:localGeneration,source_key:job.source_key,
                 title_id:active.title_id,confirm:'register-folder-and-launch'});
             homeEvidence.delete(active.title_id);result(reply);

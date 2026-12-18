@@ -197,8 +197,11 @@ const fetch=async(url,options)=>{
         followUp={...followUp,pending:false,phase:'Cancelled'};data={follow_up:followUp};break;
     }
     case 'mount-folder':
-        assert.deepEqual(JSON.parse(options.body),{title_id:'PPSA12345',generation:3,source_key:'/data/sample/PPSA12345',confirm:'mount-read-only'});
-        data={folder_view:{ticket:'fixture',title_id:'PPSA12345',confirmed:true,target:'/private/folder-view-v1'}};break;
+        if(JSON.parse(options.body).source_key==='/out/PPSA12345'){
+            assert.equal(reader,null);
+            assert.deepEqual(JSON.parse(options.body),{title_id:'PPSA12345',generation:local.generation,source_key:'/out/PPSA12345',confirm:'mount-read-only'});
+        }else assert.deepEqual(JSON.parse(options.body),{title_id:'PPSA12345',generation:3,source_key:'/data/sample/PPSA12345',confirm:'mount-read-only'});
+        data={folder_view:{ticket:'fixture',title_id:'PPSA12345',confirmed:true,read_only:true,target:'/private/folder-view-v1'}};break;
     case 'unmount-folder':
         assert.deepEqual(JSON.parse(options.body),{ticket:'fixture',confirm:'unmount-read-only'});
         data={folder_view:null};break;
@@ -630,6 +633,15 @@ async function test(){
     assert.equal(reader,null);
     assert.match(get('bn-result').textContent,/Local folder ready/);
     assert.equal(evalPage('selection().entry.source_key'),local.items.at(-1).source_key);
+    evalPage('selectSource(localItems[0])');
+    await findButton(details,'Open and check Home files').onclick();
+    evalPage('caps.folder_mount=true;caps.title_export=true;updateMounted(mountedTitle)');
+    assert(!get('export-mount').hidden);
+    await get('export-mount').onclick();
+    assert.equal(reader,null,get('bn-operation-feedback').textContent);
+    assert.equal(exportRegistrations,0);
+    assert.match(get('bn-operation-feedback').textContent,/Local copy mounted read-only/);
+    await findButton(details,'Unmount folder').onclick();
     evalPage('selectSource(localItems[0])');
     await findButton(details,'Open and check Home files').onclick();
     exportFollow=true;

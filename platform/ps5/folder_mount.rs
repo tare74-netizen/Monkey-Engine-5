@@ -5,6 +5,13 @@ use serde_json::Value;
 #[cfg(target_os="freebsd")]
 use serde_json::json;
 
+#[cfg(any(test,target_os="freebsd"))]
+fn source_allowed(root:&Path,source:&Path,title:&str)->bool{
+    !root.starts_with(source)&&(!source.starts_with(root)||
+        (source.parent()==Some(root.join("title-export").as_path())&&
+         source.file_name().and_then(|v|v.to_str())==Some(title)))
+}
+
 #[cfg(target_os="freebsd")]
 mod native{
     use super::*;
@@ -32,7 +39,7 @@ mod native{
             json!({"ticket":self.ticket(),"title_id":self.title,"target":self.path,"confirmed":exact,"read_only":exact})
         }
         pub fn attach(slot:&mut Option<Self>,root:&Path,source:&Path,title:&str)->io::Result<Value>{
-            if slot.is_some()||source.starts_with(root)||root.starts_with(source)||
+            if slot.is_some()||!source_allowed(root,source,title)||
                 root.canonicalize()?!=root||fs::symlink_metadata(root)?.mode()&0o077!=0{
                 return Err(io::Error::other("private mount location unavailable"));
             }
@@ -97,4 +104,17 @@ impl Mount{
         Err(io::ErrorKind::Unsupported.into())
     }
     pub fn detach(_: &mut Option<Self>)->io::Result<()>{Err(io::ErrorKind::Unsupported.into())}
+}
+
+#[test]
+fn only_exact_export_is_allowed_inside_management_storage(){
+    let root=Path::new("/data/manager");
+    let allowed=|path:&str|source_allowed(root,Path::new(path),"PPSA12345");
+    assert!(allowed("/data/manager/title-export/PPSA12345"));
+    assert!(allowed("/mnt/usb0/PPSA12345"));
+    for path in ["/data","/data/manager","/data/manager/title-export/PPSA99999",
+        "/data/manager/title-export.partial/PPSA12345","/data/manager/reader-v1/PPSA12345",
+        "/data/manager/title-export/sub/PPSA12345"]{
+        assert!(!allowed(path));
+    }
 }

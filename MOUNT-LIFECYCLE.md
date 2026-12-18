@@ -131,3 +131,16 @@ never forcibly removed. After abnormal process exit, an existing mountpoint
 blocks new requests. Inspect the console state before retrying. Keep the
 source present throughout. The view is for read-only file access and is
 separate from Home registration and direct streaming of packed titles.
+
+### Export and mount from a title reader
+
+With the empty export slot configured above, choose **Export full title and
+mount read-only** on an open local, direct, network or dual reader. A negative
+nullfs observation stops the action before copying. Unknown support still
+allows an explicit attempt. Keep the page open. The UI checks the title and
+reader generation, publishes the complete uncompressed copy, closes the
+reader, rescans and requests a private view of the exact exported path.
+Only a confirmed read-only view of that title counts as success. If mounting
+fails, use the exported folder in Banana Drive to retry without copying again.
+Unmount leaves the copy in place. This workflow does not stream on demand,
+install packages, register Home or launch an application.
