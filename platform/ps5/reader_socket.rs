@@ -12,6 +12,27 @@ use std::{fs,io::{self,Read,Write},os::unix::{fs::{FileTypeExt,MetadataExt,Permi
 const MAX_REQUEST:usize=8192;
 const TIMEOUT:Duration=Duration::from_secs(10);
 
+// One active peer. Count only payload frames fully written to that peer.
+// Status, listing, heartbeat, error and zero-byte EOF replies do not count.
+#[derive(Default)]
+pub(super) struct Delivery{
+    generation:u64,connected:bool,reads:u64,bytes:u64,
+}
+impl Delivery{
+    pub(super) fn status(&self,generation:u64)->Value{
+        if self.generation!=generation{return Value::Null;}
+        json!({"connected":self.connected,"reads":self.reads,"bytes":self.bytes.to_string()})
+    }
+    fn sent(&mut self,generation:u64,size:usize){
+        if generation!=self.generation{*self=Self{generation,..Default::default()};}
+        self.connected=true;
+        if size!=0{
+            self.reads=self.reads.saturating_add(1);
+            self.bytes=self.bytes.saturating_add(size as u64);
+        }
+    }
+}
+
 pub struct ReaderSocket{
     listener:UnixListener,
     path:PathBuf,
@@ -25,6 +46,7 @@ pub(crate) struct Peer{
     reply:Vec<u8>,
     sent:usize,
     valid_reply:bool,
+    payload:usize,
     since:Instant,
 }
 
@@ -77,7 +99,7 @@ impl ReaderSocket{
 impl Peer{
     pub(crate) fn new(stream:UnixStream,generation:u64)->io::Result<Self>{
         stream.set_nonblocking(true)?;
-        Ok(Self{stream,generation,request:Vec::new(),reply:Vec::new(),sent:0,valid_reply:false,since:Instant::now()})
+        Ok(Self{stream,generation,request:Vec::new(),reply:Vec::new(),sent:0,payload:0,valid_reply:false,since:Instant::now()})
     }
     pub(crate) fn poll<P:ActivityProvider,S:HomeService>(slot:&mut Option<Self>,app:&mut NativeApplication<P,ArchiveSession,S>,
         controller:&mut Controller<'_>)->io::Result<bool>{
@@ -87,13 +109,13 @@ impl Peer{
             app.mounted_run.as_ref().is_some_and(|r|r.reader==peer.generation&&r.release==super::Release::InUse)&&
             app.status().home.state==super::State::Suspended;
         if peer.generation!=app.status().preview_generation||app.mounted_identity.is_none()||(!paused&&peer.since.elapsed()>=TIMEOUT){
-            *slot=None;return Ok(false);
+            app.delivery.connected=false;*slot=None;return Ok(false);
         }
         if paused{peer.since=Instant::now();}
         match peer.step(app,controller){
             Ok(())=>Ok(true),
             Err(e) if e.kind()==io::ErrorKind::WouldBlock=>Ok(false),
-            Err(_)=>{*slot=None;Ok(false)}
+            Err(_)=>{app.delivery.connected=false;*slot=None;Ok(false)}
         }
     }
 }
@@ -151,6 +173,7 @@ impl Peer{
                 Ok((result,data))=>(json!({"ok":true,"result":result,"length":data.len()}),data),
                 Err(e)=>(json!({"ok":false,"error":format!("{:?}",e.kind()),"length":0}),Vec::new()),
             };
+            self.payload=bytes.len();
             self.valid_reply=header["ok"]==true;
             self.request.clear();
             self.reply=serde_json::to_vec(&header)?;
@@ -162,7 +185,10 @@ impl Peer{
         let n=self.stream.write(&self.reply[self.sent..])?;
         if n==0{return Err(invalid());}
         self.sent+=n;
-        if self.sent==self.reply.len(){self.since=Instant::now();}
+        if self.sent==self.reply.len(){
+            self.since=Instant::now();
+            if self.valid_reply{app.delivery.sent(self.generation,self.payload);}
+        }
         Ok(())
     }
 }

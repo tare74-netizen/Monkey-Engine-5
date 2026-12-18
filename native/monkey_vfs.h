@@ -20,7 +20,9 @@ enum { MMV_INVALID = -1, MMV_MISSING = -2, MMV_DISCONNECTED = -3,
 /* All strings are NUL-terminated UTF-8. Use relative paths or "" for root.
    Connect returns NULL on failure. The FD variant duplicates a connected
    Unix stream, sharing socket options. Do not use the original for I/O.
-   Connections verify title metadata and a bounded boot sample. */
+   Connections verify title metadata and a bounded boot sample, then run
+   a periodic root stat until disconnect. Disconnect shuts down the socket
+   including any duplicates. Close the original descriptor after handoff. */
 mmv_session *mmv_connect(const char *socket_path, uint64_t generation, const char *title_id);
 mmv_session *mmv_connect_fd(int32_t fd, uint64_t generation, const char *title_id);
 

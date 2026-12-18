@@ -3,11 +3,17 @@
 #![cfg(unix)]
 #![deny(unsafe_op_in_unsafe_fn)]
 use monkey_engine_core::{application_data::MAX_READ, monkey_vfs::{SocketTitle,MonkeyVfs,Node}};
+use std::{net::Shutdown,sync::{Arc,mpsc},thread,time::Duration};
 use std::{collections::BTreeMap,ffi::{c_char,CStr},io::{self,ErrorKind},os::{fd::BorrowedFd,unix::net::UnixStream},
     panic::{catch_unwind,AssertUnwindSafe},path::Path,ptr,sync::{Mutex,atomic::{AtomicU64,Ordering}}};
 
 struct Client{view:SocketTitle,files:BTreeMap<u64,(String,u64)>}
-type Session=Mutex<Client>;
+struct Session{
+    client:Arc<Mutex<Client>>,
+    socket:UnixStream,
+    stop:mpsc::Sender<()>,
+    worker:thread::JoinHandle<()>,
+}
 static NEXT:AtomicU64=AtomicU64::new(1);
 
 #[repr(C)]
@@ -35,17 +41,29 @@ unsafe fn string(p:*const c_char)->io::Result<String>{
     Ok(std::str::from_utf8(bytes).map_err(|_|invalid())?.to_owned())
 }
 unsafe fn session<'a>(s:*const Session)->io::Result<std::sync::MutexGuard<'a,Client>>{
-    unsafe{s.as_ref()}.ok_or_else(invalid)?.lock().map_err(|_|io::Error::other("client interrupted"))
+    unsafe{s.as_ref()}.ok_or_else(invalid)?.client.lock().map_err(|_|io::Error::other("client interrupted"))
 }
-fn start(mut view:SocketTitle)->io::Result<*mut Session>{
+// Keep the existing ten-second server deadline for other clients and partial
+// requests. The heartbeat uses the same generation and mutex as actual reads.
+fn start(socket:UnixStream,generation:u64,id:&str)->io::Result<*mut Session>{
+    let mut view=SocketTitle::from_stream(socket.try_clone()?,generation,id)?;
     view.check_home()?;
-    Ok(Box::into_raw(Box::new(Mutex::new(Client{view,files:BTreeMap::new()}))))
+    let client=Arc::new(Mutex::new(Client{view,files:BTreeMap::new()}));
+    let idle=Arc::clone(&client);
+    let (stop,rx)=mpsc::channel();
+    let worker=thread::Builder::new().name("mmv-idle".into()).spawn(move||{
+        while let Err(mpsc::RecvTimeoutError::Timeout)=rx.recv_timeout(Duration::from_secs(4)){
+            let Ok(mut c)=idle.lock() else{break;};
+            if !matches!(c.view.lookup(""),Ok(Node::Directory)){break;}
+        }
+    })?;
+    Ok(Box::into_raw(Box::new(Session{client,socket,stop,worker})))
 }
 #[no_mangle]
 unsafe extern "C" fn mmv_connect(socket:*const c_char,generation:u64,id:*const c_char)->*mut Session{
     catch_unwind(||{
         let path=unsafe{string(socket)}?;
-        start(SocketTitle::connect(Path::new(&path),generation,&unsafe{string(id)}?)?)
+        start(UnixStream::connect(Path::new(&path))?,generation,&unsafe{string(id)}?)
     }).ok().and_then(Result::ok).unwrap_or(ptr::null_mut())
 }
 #[no_mangle]
@@ -53,12 +71,17 @@ unsafe extern "C" fn mmv_connect_fd(fd:i32,generation:u64,id:*const c_char)->*mu
     if fd<0{return ptr::null_mut();}
     catch_unwind(||{
         let stream=UnixStream::from(unsafe{BorrowedFd::borrow_raw(fd)}.try_clone_to_owned()?);
-        start(SocketTitle::from_stream(stream,generation,&unsafe{string(id)}?)?)
+        start(stream,generation,&unsafe{string(id)}?)
     }).ok().and_then(Result::ok).unwrap_or(ptr::null_mut())
 }
 #[no_mangle]
 unsafe extern "C" fn mmv_disconnect(s:*mut Session){
-    if !s.is_null(){drop(unsafe{Box::from_raw(s)});}
+    if s.is_null(){return;}
+    let Session{client:_,socket,stop,worker}=*unsafe{Box::from_raw(s)};
+    let _=stop.send(());
+    // Interrupt a heartbeat blocked on a dead owner before joining it.
+    let _=socket.shutdown(Shutdown::Both);
+    let _=worker.join();
 }
 fn entry(name:&str,node:Node)->io::Result<Entry>{
     if name.len()>=1024{return Err(invalid());}

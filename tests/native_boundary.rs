@@ -709,6 +709,7 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
         Some(s)=>s.poll(&mut app,&mut c).unwrap(),
         None=>Peer::poll(&mut pair,&mut app,&mut c).unwrap(),
     }}}
+    let baseline=app.mounted_title_status().unwrap()["reader_delivery"].clone();
     let mut peer=BufReader::new(client);
     peer.get_ref().set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
     {
@@ -739,6 +740,10 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
             assert_eq!(exchange(bad).0["ok"],false);
         }
     }
+    let delivered=app.mounted_title_status().unwrap()["reader_delivery"].clone();
+    assert_eq!(delivered["connected"],true);
+    assert_eq!(delivered["reads"],baseline["reads"].as_u64().unwrap_or(0)+2);
+    assert_eq!(delivered["bytes"],(baseline["bytes"].as_str().unwrap_or("0").parse::<u64>().unwrap()+16).to_string());
     use monkey_engine_core::title_view::{socket::SocketTitle,TitleView};
     use std::io::{Seek,SeekFrom};
     let mut view=std::thread::scope(|scope|{
@@ -816,6 +821,7 @@ fn live_reader_lists_packed_and_loose_files_and_rejects_stale_pages(){
     fs::write(icon_path,damaged).unwrap();
     let next=app.open_local_reader(&mut c,2,&index,&maps,true).unwrap();
     assert_eq!(next["mounted_title"]["home_preview"]["icon"],"invalid");
+    assert!(next["mounted_title"]["reader_delivery"].is_null());
     assert!(!poll_reader!());
     assert!(view.lookup("eboot.bin").is_err());
     assert_eq!(view.lookup("eboot.bin").unwrap_err().kind(),io::ErrorKind::NotConnected);

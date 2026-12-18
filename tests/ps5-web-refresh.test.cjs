@@ -574,6 +574,9 @@ async function test(){
     await get('check-home-reader').onclick();
     assert.match(get('home-file-report').textContent,/Title ID matched.*sample readable.*attachment unavailable/);
     assert(reader);
+    assert.match(get('reader-delivery').textContent,/Waiting for VFS client/);
+    evalPage("showReaderDelivery({...mountedTitle,reader_delivery:{connected:true,reads:2,bytes:'9007199254740993'}})");
+    assert.match(get('reader-delivery').textContent,/connected · 2 data reads · 9007199254740993 bytes sent/);
     assert(get('export-title').hidden);
     evalPage('caps.title_export=true;updateMounted(mountedTitle)');
     assert(!get('export-title').hidden);

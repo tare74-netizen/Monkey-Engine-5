@@ -197,7 +197,14 @@ function showHomePreview(card,open){
 function homeInUse(v){
     return ['LaunchRequested','Active','Suspended'].includes(v?.home_state);
 }
+function showReaderDelivery(v){
+    const row=$('reader-delivery'),d=v?.reader_delivery;
+    row.hidden=!v?.local_reader_socket;
+    row.textContent=row.hidden?'':(d?.connected?'VFS client connected':d?'VFS client disconnected':'Waiting for VFS client')+
+        ' · '+(d?.reads??0)+' data reads · '+(d?.bytes??'0')+' bytes sent';
+}
 function updateMounted(v){
+    showReaderDelivery(v);
     if(v?.reader_open||mountedTitle)showHomePreview(v?.home_preview,true);
     if(!v?.reader_open||v.reader_generation!==mountedTitle?.reader_generation)clearReaderFiles();
     $('reader-files').hidden=!v?.reader_open||!caps.reader_directory;
@@ -633,11 +640,15 @@ if(typeof setTimeout==='function'){
         try{
             if(followUp?.pending)await pollWorkflow();
             else{await pollInstallation();await pollLaunch();}
-            if(!document.hidden&&ready&&!busy&&mountedTitle?.attachment_state){
+            if(!document.hidden&&ready&&!busy&&(mountedTitle?.attachment_state||mountedTitle?.local_reader_socket)){
                 const current=mountedTitle;
                 const state=await req('engine-status').catch(()=>null);
                 if(state&&!busy&&mountedTitle===current&&Object.hasOwn(state,'mounted_title')){
-                    updateMounted(state.mounted_title);render();
+                    const next=state.mounted_title;
+                    if(next?.reader_generation===current.reader_generation&&!current.attachment_state&&!next.attachment_state){
+                        current.reader_delivery=next.reader_delivery;
+                        showReaderDelivery(next);
+                    }else{updateMounted(next);render();}
                     if(current.mounted_run&&state.mounted_title===null)$('bn-result').textContent='Title reader closed.';
                 }
             }

@@ -32,6 +32,7 @@ pub struct NativeApplication<P, T, S: HomeService = UnavailableService> {
     active_network_profile: Option<ActiveNetworkProfile>,
     mounted_identity: Option<MountedIdentity>,
     pub(crate) reader_socket_ready: bool,
+    delivery: reader_socket::Delivery,
     home_card: HomeCard,
     restart_observation: Option<(ApplicationId,u64)>,
     mounted_run: Option<MountedRun>,
@@ -182,6 +183,7 @@ impl<P: ActivityProvider, T> NativeApplication<P, T> {
             active_network_profile: None,
             mounted_identity: None,
             reader_socket_ready: false,
+            delivery: Default::default(),
             home_card: HomeCard::default(),
             restart_observation: None,
             mounted_run: None,
@@ -220,6 +222,7 @@ impl<P: ActivityProvider, T, S: HomeService> NativeApplication<P, T, S> {
             active_network_profile: None,
             mounted_identity: None,
             reader_socket_ready: false,
+            delivery: Default::default(),
             home_card: HomeCard::default(),
             mounted_run: None,
             follow_up: None,
@@ -879,6 +882,7 @@ impl<P: ActivityProvider, S: HomeService>
                 "release":format!("{:?}",run.release)})),
             "home_state":format!("{:?}",runtime.home.state),
             "attachment_state":attached.map(|a|format!("{:?}",a.state)),
+            "reader_delivery":self.delivery.status(runtime.preview_generation),
             "local_reader_socket":self.reader_socket_ready,"native_provider_available":self.runtime.archive_home_available()}))
     }
 

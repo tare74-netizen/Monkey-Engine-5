@@ -42,16 +42,28 @@ int read_sample(const char *socket_path, uint64_t generation, const char *title,
 
 Keep a session for repeated reads. Up to 256 file handles share the
 connection. Reads use explicit offsets and return at most 1 MiB per call.
-A connection has a 10-second idle timeout under normal operation. If the
-consumer needs a longer pause, issue a root stat every five seconds while
-idle. Stop all callers before disconnect. Never reuse a disconnected
-session or redirect an old handle to a new title.
+The client starts a small worker on connection. Every four seconds it
+checks the root directory over the same connection. This keeps the reader
+available through ordinary pauses without fetching file contents. The
+server still times out incomplete requests. The client cannot guarantee a
+connection across process suspension or server shutdown. Stop all callers
+before disconnect. Disconnect interrupts a pending check and joins the
+worker. Never reuse a disconnected session or redirect an old handle to
+a new title. A new session must open its own files.
+
+The active reader panel shows a client after the first successful reply.
+Its counters cover completed, nonempty socket data replies for the current
+reader generation. They include the client's metadata and boot sample
+reads. They exclude heartbeat, list and stat replies. These numbers measure
+bytes sent to the client, not physical storage traffic or game startup.
 
 ## Checks
 
 Run `bash tools/check-native-vfs.sh` for a separate C process connected to
 the Rust owner over a Unix socket pair. The test reads a synthetic title
-across a raw/ZSTD block boundary and interleaves another file. Set
+across a raw/ZSTD block boundary, waits 12 seconds, and runs two concurrent
+callers. Pair mode also checks rejection of stale identities and a forced
+disconnect. Set
 `MONKEY_REQUIRE_READER_SOCKET=1` for a named socket instead. This mode is
 included in `bash tools/verify-management-wsl.sh`.
 
